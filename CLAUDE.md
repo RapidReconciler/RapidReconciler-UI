@@ -1,7 +1,9 @@
 # RapidReconciler-UI — Project Guide for Claude
 
-A static HTML knowledge base for GSI RapidReconciler, deployed via GitHub Pages
-at `https://rapidreconciler.github.io/RapidReconciler-UI/`.
+A static HTML knowledge base for GSI RapidReconciler, published at
+`https://docs-dev.rapidreconciler.getgsi.com/`. GitHub Pages serves it today; it moves
+to an Azure App Service that publishes a list of folders, not the repository (UI-271,
+see Deployment).
 
 Three top-level landing pages at the repo root:
 
@@ -595,12 +597,32 @@ versed analyst, not a layperson. Keep that voice:
 
 ## Deployment
 
-- **GitHub Pages** serves from the repo root.
-- **Site URL**: `https://rapidreconciler.github.io/RapidReconciler-UI/`
-- **404 handler**: `404.html` redirects URLs that are missing the
-  `/RapidReconciler-UI/` repo-name segment by prepending it.
-- **No build step required** for HTML/CSS/JS edits — push, GitHub Pages
-  serves immediately.
+- **Site URL**: `https://docs-dev.rapidreconciler.getgsi.com/` (the repo's `CNAME`).
+  The old `https://rapidreconciler.github.io/RapidReconciler-UI/` answers 301 to it
+  only while Pages is on, so **never write the `github.io` address**: link
+  relatively inside the site, and use the `docs-dev` name from outside it
+  (VALC, the Agent, `v8-release.properties`, emails).
+- **Moving off GitHub Pages (UI-271, GSI ruling 18 November 2026).** Pages
+  publishes the whole repository today, `CLAUDE.md`, `docs/` and `Tools/`
+  included. The site moves to an Azure App Service (Windows/IIS) under the same
+  name, and serves only the publish list in
+  `.github/scripts/build_docs_site.py`. `deploy-docs-site.yml` checks that list
+  on every PR and deploys it on every merge to `main` once the App Service's
+  repository variables are set; Pages is switched off after the cutover.
+  - **A new page in a listed folder publishes by itself.** A new folder, or a
+    new file under `Tools/` that a page loads, must be added to the list. The
+    build refuses when a published page loads or links a repo file that is not
+    published, when a V8 release's links to the docs are not published, and
+    when a published file names `github.io`.
+  - The build prints, without failing, links to files that exist nowhere in the
+    repo (broken on Pages too; UI-272).
+  - The site root `/` serves `rapidreconciler-help.html` (`web.config`). Pages
+    rendered `index.md` with Jekyll there; the App Service runs no Jekyll.
+- **404 handler**: `404.html`. It strips an old `/RapidReconciler-UI/` prefix on
+  the same host and otherwise says the page was not found. (It used to send every
+  miss to `github.io`, which looped on `docs-dev`.)
+- **No build step required** for HTML/CSS/JS edits — push, and the site
+  serves the change.
 - **Search index regeneration** is the only build step; see above.
 
 ---
