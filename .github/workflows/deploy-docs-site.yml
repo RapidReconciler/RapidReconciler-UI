@@ -1,0 +1,163 @@
+name: Documentation site
+
+# UI-271. GSI ruled on 18 November 2026 that the documentation site moves from GitHub
+# Pages to an Azure App Service, and serves a LIST of folders instead of the whole
+# repository. .github/scripts/build_docs_site.py is that list; this workflow checks it on
+# every pull request and deploys it on every merge to main (the documentation has no
+# versions; Pages deploys main today too).
+#
+# Deploy sign-in: a federated credential, no secret and no publish profile (Build List
+# item 25). Its entity type is Branch, branch main, so the token's subject is
+#   repo:RapidReconciler/RapidReconciler-UI:ref:refs/heads/main
+# ⚠ So the deploy job names NO `environment:`. A job that does presents
+# `environment:<name>` as its subject instead, and Entra refuses the token.
+#
+# Repository VARIABLES (none is a secret), from Build List items 23 and 25:
+#   DOCS_SITE_APP_NAME          the App Service's name
+#   DOCS_SITE_CLIENT_ID         the app registration carrying the credential
+#   DOCS_SITE_TENANT_ID
+#   DOCS_SITE_SUBSCRIPTION_ID
+# Until all four are set the deploy job deploys nothing and says so in its summary.
+#
+# ⚠ NO `paths:` FILTER, on purpose: a filtered workflow does not REPORT on a PR it
+# skips, so it can never be a required check (check-v8-callsites.yml, UI #536).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-site-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Publish-list tests
+        run: python .github/scripts/test_build_docs_site.py
+
+      - name: Build the site from the publish list
+        run: python .github/scripts/build_docs_site.py --out _site
+
+      - name: Keep the built site for the deploy
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-site
+          path: _site
+          retention-days: 7
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # No `environment:` here: see the header.
+    permissions:
+      contents: read
+      id-token: write      # the federated credential
+    env:
+      APP: ${{ vars.DOCS_SITE_APP_NAME }}
+      CLIENT_ID: ${{ vars.DOCS_SITE_CLIENT_ID }}
+      TENANT_ID: ${{ vars.DOCS_SITE_TENANT_ID }}
+      SUBSCRIPTION_ID: ${{ vars.DOCS_SITE_SUBSCRIPTION_ID }}
+    steps:
+      - name: Is the App Service configured?
+        id: cfg
+        run: |
+          missing=""
+          [ -n "$APP" ]             || missing="$missing DOCS_SITE_APP_NAME"
+          [ -n "$CLIENT_ID" ]       || missing="$missing DOCS_SITE_CLIENT_ID"
+          [ -n "$TENANT_ID" ]       || missing="$missing DOCS_SITE_TENANT_ID"
+          [ -n "$SUBSCRIPTION_ID" ] || missing="$missing DOCS_SITE_SUBSCRIPTION_ID"
+          if [ -n "$missing" ]; then
+            msg="Not deployed: no App Service is configured yet. Missing repository variables:$missing (Build List items 23 and 25). GitHub Pages still serves the site."
+            echo "::notice title=Documentation site::$msg"
+            echo "### Documentation site: not deployed" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the built site
+        if: steps.cfg.outputs.configured == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: docs-site
+          path: _site
+
+      - name: Package it
+        if: steps.cfg.outputs.configured == 'true'
+        run: |
+          grep -q "\"commit\": \"$GITHUB_SHA\"" _site/docs-site-manifest.json \
+            || { echo "::error::the built site's manifest does not name $GITHUB_SHA"; exit 1; }
+          (cd _site && zip -qr ../site.zip .)
+          ls -l site.zip
+
+      - name: Sign in to Azure (federated, no secret)
+        if: steps.cfg.outputs.configured == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.DOCS_SITE_CLIENT_ID }}
+          tenant-id: ${{ vars.DOCS_SITE_TENANT_ID }}
+          subscription-id: ${{ vars.DOCS_SITE_SUBSCRIPTION_ID }}
+
+      - name: Find the App Service
+        if: steps.cfg.outputs.configured == 'true'
+        id: app
+        run: |
+          rg=$(az webapp list --query "[?name=='$APP'].resourceGroup | [0]" -o tsv)
+          [ -n "$rg" ] || { echo "::error::no App Service named $APP is visible to this sign-in (Website Contributor on it is Build List item 25)"; exit 1; }
+          host=$(az webapp show --resource-group "$rg" --name "$APP" --query defaultHostName -o tsv)
+          echo "rg=$rg" >> "$GITHUB_OUTPUT"
+          echo "host=$host" >> "$GITHUB_OUTPUT"
+          echo "App Service $APP in $rg, $host"
+
+      - name: Deploy (replaces every file, so a file taken off the list is unpublished)
+        if: steps.cfg.outputs.configured == 'true'
+        run: |
+          az webapp deploy --resource-group "${{ steps.app.outputs.rg }}" --name "$APP" \
+            --src-path site.zip --type zip --clean true
+
+      - name: Check the live site serves this build, and only the list
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          HOST: ${{ steps.app.outputs.host }}
+        run: |
+          base="https://$HOST"
+          ok=""
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            got=$(curl -fsS "$base/docs-site-manifest.json" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"])' 2>/dev/null || true)
+            if [ "$got" = "$GITHUB_SHA" ]; then ok=1; break; fi
+            echo "try $i: the site serves commit '${got:-none}', waiting for $GITHUB_SHA"
+            sleep 6
+          done
+          [ -n "$ok" ] || { echo "::error::$base does not serve $GITHUB_SHA after the deploy"; exit 1; }
+          fail=""
+          for p in / rapidreconciler-help.html HelpDesk/connection-check.html GSIRRSales/rr-installation-prep.html RRV8/config.js Scenarios/scenarios-index.json; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$base/$p")
+            echo "$code  /$p"
+            [ "$code" = "200" ] || fail="$fail /$p=$code"
+          done
+          for p in CLAUDE.md docs/plans/ Tools/open-prs.py v8-release.properties; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$base/$p")
+            echo "$code  /$p  (must not be served)"
+            [ "$code" = "404" ] || fail="$fail /$p=$code"
+          done
+          {
+            echo "### Documentation site: deployed"
+            echo "\`$GITHUB_SHA\` is live on $base."
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$fail" ] || { echo "::error::unexpected answers:$fail"; exit 1; }
