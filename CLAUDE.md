@@ -614,8 +614,12 @@ versed analyst, not a layperson. Keep that voice:
     build refuses when a published page loads or links a repo file that is not
     published, when a V8 release's links to the docs are not published, and
     when a published file names `github.io`.
-  - The build prints, without failing, links to files that exist nowhere in the
-    repo (broken on Pages too; UI-272).
+  - It also refuses a published page that links or loads a file the repository does
+    not have at all (UI-272, which cleared the 35 that piled up while the check only
+    printed them). When you rename or remove a page or image, repoint its links in the
+    same change. The one exception is a reference into a private `_` or dot path,
+    which is never published: the Export Analyzer's gitignored dev fixtures under
+    `Tools/_test_corpus/`. Those are listed, not fatal.
   - The site root `/` serves `rapidreconciler-help.html` (`web.config`). Pages
     rendered `index.md` with Jekyll there; the App Service runs no Jekyll.
 - **404 handler**: `404.html`. It strips an old `/RapidReconciler-UI/` prefix on
