@@ -71,6 +71,16 @@ class RealRepository(Patched):
             self.assertFalse(p.startswith(('docs/', 'AnalysisGuides/', '.github/', 'Tools/_')), p)
             self.assertNotIn(os.path.splitext(p)[1].lower(), ('.py', '.md', '.ps1', '.yml'), p)
 
+    def test_no_published_page_links_a_file_that_does_not_exist(self):
+        # UI-272. The only references left without a file are the analyzer's
+        # gitignored fixtures, under a private path the site never publishes.
+        repo_files = b.tracked_files()
+        bundle, _ = b.selected(repo_files)
+        missing, broken = b.closure_report(bundle, repo_files)
+        self.assertEqual(missing, {})
+        self.assertEqual(sorted(t for t in broken if not b.NEVER.search(t)), [])
+        self.assertTrue(broken, 'control: the analyzer fixtures should still be seen')
+
     def test_the_manifest_names_the_commit_it_was_built_from(self):
         os.environ.pop('GITHUB_SHA', None)
         code, _, err = run_build(self.out)
@@ -171,6 +181,29 @@ class Fixture(Patched):
         code, _, err = run_build(self.out)
         self.assertEqual(code, 1)
         self.assertIn('Gone/', err)
+
+    def test_a_link_to_a_file_the_repository_does_not_have_refuses(self):
+        # UI-272: 35 of these sat in the published docs while the check only
+        # printed them. An image and a page, so both attribute kinds fire.
+        self.make({'Docs/a.html': '<img src="../Images/gone.jpeg"><a href="b.html#x">b</a>'})
+        b.PUBLISH[:] = ['Docs/']
+        b.TOOLS_FILES[:] = []
+        code, _, err = run_build(self.out)
+        self.assertEqual(code, 1)
+        self.assertIn('do not exist in the repository', err)
+        self.assertIn('Images/gone.jpeg  <- Docs/a.html', err)
+        self.assertIn('Docs/b.html  <- Docs/a.html', err)
+        self.assertFalse(os.path.exists(self.out), 'a refused build must not leave a site')
+
+    def test_a_reference_into_a_private_path_is_listed_not_fatal(self):
+        # The analyzer's gitignored dev fixtures live under Tools/_test_corpus/.
+        self.make({'Docs/a.html': "<script>const u = '../Tools/_corpus/f.xlsx';</script>"})
+        b.PUBLISH[:] = ['Docs/']
+        b.TOOLS_FILES[:] = []
+        code, std, err = run_build(self.out)
+        self.assertEqual(code, 0, err)
+        self.assertIn('private path', std)
+        self.assertIn('Tools/_corpus/f.xlsx', std)
 
     def test_a_script_path_resolves_against_the_page_that_loads_it(self):
         # The script lives in Lib/ but fetches 'data/index.json' for a page in

@@ -21,10 +21,14 @@ checks the live site against), then REFUSES to finish when:
   * anything outside the allowed web file types got in (a .py, .md, .ps1 ...).
   * a published HTML page starts with Jekyll front matter: Pages ran Jekyll,
     the App Service does not, so such a page would ship its raw '---' block.
+  * a published page loads or links a file the repository does not have at
+    all: a broken link or image on Pages and on the App Service alike (UI-272
+    cleared the 35 that had piled up while this was only printed).
 
-References that name no file at all in the repository are pre-existing broken
-links; they are counted and listed, not fatal, because they are broken on
-Pages today too.
+The one exception is a reference into a private path (a '_' or dot segment,
+the NEVER rule), which the site never publishes by design: the Export
+Analyzer's dev-only fixtures under Tools/_test_corpus/ are gitignored and the
+page falls through when they are absent. Those are listed, not fatal.
 
 --check-only builds into a temporary folder and deletes it, which is what the
 pull-request check runs.
@@ -307,13 +311,21 @@ def build(out, verbose=True):
         errors.append('%d file(s) a published page loads or links are NOT published, so they '
                       'would 404 after the cutover. Publish them or remove the link:\n  %s'
                       % (len(missing), '\n  '.join(lines)))
+    private = {t: s for t, s in broken.items() if NEVER.search(t)}
+    absent = {t: s for t, s in broken.items() if t not in private}
+    if absent:
+        lines = ['%s  <- %s' % (t, ', '.join(sorted(s)[:3]) + (' +%d' % (len(s) - 3) if len(s) > 3 else ''))
+                 for t, s in sorted(absent.items())]
+        errors.append('%d file(s) a published page loads or links do not exist in the repository, '
+                      'so they 404 today. Point the link at the file that replaced it, add the '
+                      'file, or remove the link:\n  %s' % (len(absent), '\n  '.join(lines)))
 
     if verbose:
         print('docs site: %d files published from %d tracked' % (len(bundle), len(repo_files)))
-        if broken:
-            print('docs site: %d reference(s) name no file in the repository (broken on Pages '
-                  'today too, not fatal):' % len(broken))
-            for t, s in sorted(broken.items()):
+        if private:
+            print('docs site: %d reference(s) into a private path, never published by design '
+                  '(not fatal):' % len(private))
+            for t, s in sorted(private.items()):
                 print('  %s  <- %s' % (t, ', '.join(sorted(s)[:2])))
     if errors:
         for e in errors:
