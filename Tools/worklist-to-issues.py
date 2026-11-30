@@ -95,7 +95,8 @@ LABELS = {
     "status:open": ("ededed", "Not started"),
     "status:in-progress": ("fbca04", "Built or partly built, not closed"),
     "status:blocked": ("b60205", "Blocked on something outside the code"),
-    "needs-owner": ("d93f0b", "Waiting on an owner decision or action"),
+    "status:verifying": ("c2e0c6", "Merged; waits on an event for its live check"),
+    "needs-owner":("d93f0b", "Waiting on an owner decision or action"),
     "investigation": ("1d76db", "Filed from a VALC Troubleshooting investigation"),
     "claude:queued": ("5319e7", "Submitted to Claude Code from VALC; waiting for the dev-box runner"),
     "claude:running": ("5319e7", "A Claude Code session is working on this"),
@@ -157,6 +158,49 @@ def waiting_on(section):
     """The text of the section's first "**Waiting on:**" line, or None."""
     m = WAITING_IN_SECTION.search(section[1]) if section else None
     return m.group(1) if m else None
+
+
+# Owner 2026-11-30 ("I want to be able to tell you to work the assistant list and you process all of the claude work in
+# the proper sequence"): six ◐ rows carried status:in-progress, so VALC could not tell "Claude still has work" from
+# "merged, waiting on something to happen", handed out Claude buttons with nothing behind them, dated DAC-99/100 by the
+# next meeting instead of their Sunday refresh, and counted them in the Claude Queue the release steps wait on (two
+# deadlocks: UI-271 and the V8 UI cut, VLC-344 and the rollout). A ◐ row whose section has a "**Verify after:**" line is
+# merged and waits only on an event for its live check. It gets status:verifying instead, and the line reaches the body
+# in this fixed form, which VALC reads back (DevelopmentPlanService.VERIFY_AFTER). Its first word is the event:
+#   2026-12-06        a date
+#   release:<line>    after that line's next release is cut (a line VALC's release bands name: ui, ssis, valc, ...)
+#   rollout           after the next bundle is drafted, tested and published
+# and the rest, after a space, is prose for the reader. Keep the three forms in step with VALC.
+VERIFY_LINE = "**Verify after:** {text}"
+VERIFY_IN_SECTION = re.compile(r"(?m)^\*\*Verify after:\*\*[ \t]*(\S.*?)?[ \t]*$")
+VERIFY_EVENT = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|release:[a-z0-9-]+|rollout)(?=\s|$)")
+VERIFYING = "status:verifying"
+
+
+def verify_after(section):
+    """The text of the section's first "**Verify after:**" line, or None."""
+    m = VERIFY_IN_SECTION.search(section[1]) if section else None
+    if not m:
+        return None
+    return (m.group(1) or "").strip() or None
+
+
+def verify_errors(rows, sections):
+    """A Verify after line VALC could not read, or on a row that is not ◐, is refused rather than dropped: a dropped
+    line leaves the row In progress, the very mix-up the line exists to end, and nothing would say so."""
+    out = []
+    for r in rows:
+        sec = sections.get(r["id"])
+        if not sec or not VERIFY_IN_SECTION.search(sec[1]):
+            continue
+        text = verify_after(sec)
+        if not text or not VERIFY_EVENT.match(text):
+            out.append(f"{r['id']}: its Verify after line must start with a date (2026-12-06), release:<line> or rollout: "
+                       f"{text!r}")
+        elif r["status"].strip()[:1] != "◐":
+            out.append(f"{r['id']}: a Verify after line belongs on a ◐ row (merged, waiting on its live check); this row "
+                       f"is {r['status'].strip()[:1]}")
+    return out
 
 
 def parse_chunks(text):
@@ -448,7 +492,7 @@ def stale_labels(current, wanted, issue=None):
     VLC-216: reopened-in-valc has done its job once the row is live, and closed-in-valc goes from an issue that was
     reopened (else a later close on GitHub would read as a VALC close). Not from an open issue that was never
     reopened: that is a VALC close in flight (label first, then close), and removing it would turn it into a WARN."""
-    owned = set(STATUS_LABEL.values()) | {"needs-owner", REOPENED_IN_VALC}
+    owned = set(STATUS_LABEL.values()) | {VERIFYING, "needs-owner", REOPENED_IN_VALC}
     out = [l for l in current if (l in owned or l.startswith(("chunk:", "module:"))) and l not in wanted]
     if CLOSED_IN_VALC in current and issue and issue.get("state") == "open" and was_reopened(issue):
         out.append(CLOSED_IN_VALC)
@@ -669,10 +713,13 @@ def build(row, section, chunk):
     title_text = section[0] if section else re.sub(r"\*\*|`", "", row["what"])[:120]
     title = f"[{wid}] {title_text}"[:250]
     waiting = waiting_on(section)
+    verify = verify_after(section) if row["status"].strip()[:1] == "◐" else None
     body = [chunk_line(chunk, wid), "",
             f"**Status:** {row['status'].strip()} &middot; **Need from you:** {row['need'].strip() or '—'}", ""]
     if waiting:
         body += [WAITING_LINE.format(text=waiting), ""]
+    if verify:
+        body += [VERIFY_LINE.format(text=verify), ""]
     body += [f"**Index line:** {row['what'].strip()}", ""]
     if section:
         body += ["---", "", section[1]]
@@ -683,7 +730,8 @@ def build(row, section, chunk):
     text = "\n".join(body)
     if len(text) > BODY_CAP:
         text = text[:BODY_CAP] + "\n\n_[Cut at 60,000 characters; the full section is in WORKLIST.md.]_"
-    labels = ["worklist", TARGET_LABEL[wid.split("-")[0]], STATUS_LABEL[row["status"].strip()[:1]], f"chunk:{chunk['slug']}"]
+    labels = ["worklist", TARGET_LABEL[wid.split("-")[0]], VERIFYING if verify else STATUS_LABEL[row["status"].strip()[:1]],
+              f"chunk:{chunk['slug']}"]
     if row.get("module"):
         labels.append(f"module:{row['module']}")
     need = row["need"].strip()
@@ -749,6 +797,9 @@ def sync(dry):
     if errs:
         raise SystemExit("the Chunks table in WORKLIST.md does not cover the live rows; nothing was posted:\n  "
                          + "\n  ".join(errs))
+    errs = verify_errors(rows, sections)
+    if errs:
+        raise SystemExit("a Verify after line in WORKLIST.md cannot be read; nothing was posted:\n  " + "\n  ".join(errs))
     # Read DONE before anything is posted, so a format change stops the run instead of half of it.
     done = done_ids(open(DONE, encoding="utf-8").read())
     if not done:
@@ -1141,6 +1192,27 @@ def hk47_self_test(rows, secs, chunks, lab):
     t2, b2, l2 = build(rows[0], ("the thing", "no waiting line here"), chunks[1])
     assert "**Waiting on:**" not in b2, "a row with no Waiting-on line gets none in its body"
     assert waiting_on(None) is None and waiting_on(("t", "**Waiting on:**   ")) is None, "an empty line is not a waiting-on text"
+    # Owner 2026-11-30: a ◐ row with a Verify after line is status:verifying, with the line above the index line.
+    prog = dict(rows[0], status="◐ merged")
+    vsec = ("the thing", "**Waiting on:** Demo1's refresh\n**Verify after:** 2026-12-06 Demo1's Sunday refresh  \nmore")
+    _, vb, vl = build(prog, vsec, chunks[1])
+    assert VERIFYING in vl and "status:in-progress" not in vl, "a Verify after line makes a ◐ row verifying: " + str(vl)
+    assert "\n**Verify after:** 2026-12-06 Demo1's Sunday refresh\n" in vb.split("**Index line:**")[0], \
+        "the fixed Verify after line, trimmed, sits above the index line where VALC reads it: " + vb
+    _, _, cl = build(prog, ("the thing", "**Waiting on:** a look"), chunks[1])
+    assert "status:in-progress" in cl and VERIFYING not in cl, "CONTROL: the same row with no Verify after line stays in progress"
+    _, ob, ol = build(dict(rows[0], status="☐ filed"), vsec, chunks[1])
+    assert VERIFYING not in ol and "**Verify after:** 2026" not in ob.split("**Index line:**")[0], "only a ◐ row is verifying"
+    assert VERIFYING in stale_labels([VERIFYING], ["status:in-progress"]), "a row that loses its line loses the label"
+    for good in ("2026-12-06", "release:ui after the V8 UI cut", "rollout the next DB rollout"):
+        assert VERIFY_EVENT.match(good), good
+    for bad in ("Sunday", "release:", "rollouts", "2026-12-6"):
+        assert not VERIFY_EVENT.match(bad), bad
+    vrows = [dict(rows[0], id="X-1", status="◐ merged"), dict(rows[0], id="X-2", status="◐ merged"),
+             dict(rows[0], id="X-3", status="☐ filed"), dict(rows[0], id="X-4", status="◐ merged")]
+    vsecs = {"X-1": vsec, "X-2": ("t", "**Verify after:** next week"), "X-3": vsec, "X-4": ("t", "**Verify after:**")}
+    errs = verify_errors(vrows, vsecs)
+    assert [e.split(":")[0] for e in errs] == ["X-2", "X-3", "X-4"], "an unreadable event, a non-◐ row and an empty line are refused: " + str(errs)
     # VLC-211: the done record keeps the WHOLE close reason, in the exact shape VALC writes (its test pins the same).
     valc = ("**Closed in VALC** by ops@getgsi.com, 2026-10-26 18:04 EDT.\n\n**Why:** Verified live.\n\nThe card shows it.\n\n"
             + SYNC_TAIL)
