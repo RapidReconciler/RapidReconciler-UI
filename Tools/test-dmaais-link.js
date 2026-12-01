@@ -1,23 +1,22 @@
-/* test-dmaais-link.js -- behaviour test for UI-219: the Analyst view reaches the DMAAIs page.
+/* test-dmaais-link.js -- behaviour test: the Analyst view's Model DMAAI band carries NO "DMAAIs" link.
  *
- *   ELECTRON_RUN_AS_NODE=1 "C:/Program Files/Azure Data Studio/azuredatastudio.exe" Tools/test-dmaais-link.js
+ *   node Tools/test-dmaais-link.js
  *
- * WHY THIS EXISTS. accounting-dmaais.html (the model baseline, its approval status, the rule findings by
- * module) had no live inbound link: the sidebar that linked it is never mounted, and _txvDmaaiHref has no
- * caller. Owner ruling 2026-10-26: "Link it from the Analyst view". The link lives on the Data Health Model
- * DMAAI band, beside the band's own AI/View button.
+ * HISTORY. UI-219 (owner ruling 2026-10-26, "Link it from the Analyst view") put a "DMAAIs ->" link on the
+ * Data Health Model DMAAI band, beside the band's own AI/View button, and this test locked it in. On
+ * 2026-12-01 the owner removed it ("remove the button indicated", on a screenshot of that button). This test
+ * now locks in the removal, so the link cannot come back by a stale merge or a well-meant "restore".
+ *
+ * CONSEQUENCE, accepted with the ruling: accounting-dmaais.html again has no clickable inbound link. The
+ * sidebar that links it is never mounted (nothing calls RRV8.mountSidebar) and _txvDmaaiHref has no caller.
  *
  * The shipped _analystModelBandHtml is EXTRACTED from home.html and run, so this exercises the real text.
  *
- *   C1  a band with routings carries the DMAAIs link, opening the Model tab for the band's company
- *   C2  the "couldn't read the model table" band carries it too: a failed read is when the analyst most
- *       needs another way in
- *   C3  the company is URL-encoded
- *   C4  no company: the link opens the page unscoped rather than with an empty company=
- *   C5  the band's own AI/View button is still there, beside it
- *   C6  the target is real: RRV8/accounting-dmaais.html exists, has a Model tab, and reads ?tab= and ?company=
+ *   A1  the band with routings links nothing to accounting-dmaais.html
+ *   A2  the "couldn't read the model table" band links nothing to it either
+ *   A3  both keep the band's own AI/View button (the removal took only the one link)
  *
- * TWO MUTATION CONTROLS: the link dropped from each branch in turn. Each must redden exactly its own case.
+ * MUTATION CONTROL: the link put back on the band with routings must redden A1, and only A1.
  */
 'use strict';
 const fs = require('fs');
@@ -25,9 +24,8 @@ const path = require('path');
 const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
-// home.html is CRLF on disk; the mutants below are written with "\n", so normalise once.
+// home.html is CRLF on disk; the mutant below is written with "\n", so normalise once.
 const html = fs.readFileSync(path.join(ROOT, 'RRV8', 'home.html'), 'utf8').replace(/\r\n/g, '\n');
-const target = fs.readFileSync(path.join(ROOT, 'RRV8', 'accounting-dmaais.html'), 'utf8');
 
 const START = '  function _analystModelBandHtml(co, routes, excl, ccy) {';
 const END = '\n  // The band is fed by TWO independent reads';
@@ -66,41 +64,30 @@ function band(source, co, routes) {
   return sandbox.__band(co, routes, { classes: 0, openClasses: 0 }, 'USD');
 }
 const ROUTES = [{ glclass: 'IN30', acct: '5000.140000', descr: 'Inventory', doctype: 'IA' }];
-const link = (h) => { const m = /<a [^>]*data-alh-dmaais[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(h); return m ? { href: m[1], text: m[2].replace(/<[^>]+>/g, '').trim() } : null; };
+const linksDmaais = (h) => /href="accounting-dmaais\.html/.test(h);
+const hasView = (h) => /data-stub-view href="accounting-model-review\.html\?company=90001/.test(h);
 
 function suite(source, label) {
   failures = 0; reds = [];
   console.log(label);
   const ok = band(source, '90001', ROUTES);
-  check('C1 band with routings -> DMAAIs link', link(ok), { href: 'accounting-dmaais.html?tab=model&company=90001', text: 'DMAAIs &rarr;' });
-  check('C2 could-not-read band -> DMAAIs link', link(band(source, '90001', null)), { href: 'accounting-dmaais.html?tab=model&company=90001', text: 'DMAAIs &rarr;' });
-  check('C3 company is URL-encoded', (link(band(source, '90001 & co', ROUTES)) || {}).href, 'accounting-dmaais.html?tab=model&company=90001%20%26%20co');
-  check('C4 no company -> unscoped, no empty company=', (link(band(source, '', ROUTES)) || {}).href, 'accounting-dmaais.html?tab=model');
-  check('C5 the band keeps its own AI/View button', /data-stub-view href="accounting-model-review\.html\?company=90001/.test(ok), true);
+  const failed = band(source, '90001', null);
+  check('A1 band with routings links no DMAAIs page', linksDmaais(ok), false);
+  check('A2 could-not-read band links no DMAAIs page', linksDmaais(failed), false);
+  check('A3 both keep the AI/View button', [hasView(ok), hasView(failed)], [true, true]);
   return failures;
 }
 
-let total = suite(SOURCE, '\nshipped source');
-console.log('\nC6 the target page');
-check('C6 RRV8/accounting-dmaais.html has a Model tab', /data-tab="model"/.test(target), true);
-check('C6 it reads ?tab=', /searchParams\.get\('tab'\)/.test(target), true);
-check('C6 it reads ?company=', /searchParams\.get\('company'\)/.test(target), true);
-total += failures;
+const total = suite(SOURCE, '\nshipped source');
 
-// Mutation controls. Each drops the link from one branch; exactly that branch's case must go red.
-const MUTANTS = [
-  ['link dropped from the band with routings', '      + open\n      + dmaais\n', '      + open\n', ['C1', 'C3', 'C4']],
-  ['link dropped from the could-not-read band', '+ open + dmaais + \'</div>\';', '+ open + \'</div>\';', ['C2']]
-];
-let controls = 0;
-for (const [name, from, to, expectRed] of MUTANTS) {
-  if (occurrences(SOURCE, from) !== 1) { console.log('HARNESS BROKEN: mutant text not found once: ' + name); process.exit(1); }
-  const n = suite(SOURCE.replace(from, to), '\nmutation control: ' + name);
-  const got = [...new Set(reds)].sort();
-  const pass = n > 0 && JSON.stringify(got) === JSON.stringify(expectRed.slice().sort());
-  console.log('  ' + (pass ? 'ok  ' : 'FAIL') + '  control reddened ' + JSON.stringify(got) + ', expected ' + JSON.stringify(expectRed));
-  if (!pass) controls++;
-}
-console.log('\nRESULT: ' + (total === 0 && controls === 0 ? 'all assertions and both mutation controls pass'
-  : total + ' assertion failure(s), ' + controls + ' control failure(s)'));
-process.exit(total === 0 && controls === 0 ? 0 : 1);
+const FROM = "      + open\n      + '</div>'";
+if (occurrences(SOURCE, FROM) !== 1) { console.log('HARNESS BROKEN: mutant anchor not found once'); process.exit(1); }
+const n = suite(SOURCE.replace(FROM, "      + open\n      + '<a class=\"alh-act ghost\" href=\"accounting-dmaais.html?tab=model\">DMAAIs</a>'\n      + '</div>'"),
+  '\nmutation control: the link put back on the band with routings');
+const got = [...new Set(reds)].sort();
+const controlOk = n > 0 && JSON.stringify(got) === JSON.stringify(['A1']);
+console.log('  ' + (controlOk ? 'ok  ' : 'FAIL') + '  control reddened ' + JSON.stringify(got) + ', expected ["A1"]');
+
+console.log('\nRESULT: ' + (total === 0 && controlOk ? 'all assertions and the mutation control pass'
+  : total + ' assertion failure(s), control ' + (controlOk ? 'ok' : 'FAILED')));
+process.exit(total === 0 && controlOk ? 0 : 1);
