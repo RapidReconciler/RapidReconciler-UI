@@ -34,8 +34,8 @@ Treat that section as unverified as of 2026-09-05.
 palette is `home.html`, with sub-view tabs for General Ledger, Perpetual,
 Reconciliation and Reports. The inventory and accounting surfaces alongside it
 are `inventory-transactions.html`, `inventory-asof.html`,
-`inventory-cardex-variance.html` and `accounting-dmaais.html`; the rest are the
-`admin-*` pages.
+`inventory-cardex-variance.html` and `accounting-model-review.html`; the rest are
+the `admin-*` pages. (`accounting-dmaais.html` was retired 2026-12-01.)
 
 &#9888; ~~`inventory-reconciliation.html` &mdash; Inventory > Reconciliation
 (mockup …)~~ **That page was retired 2026-07-02 in PR #307 (`aaa0af9`)**, which

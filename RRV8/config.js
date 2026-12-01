@@ -147,10 +147,10 @@ window.RR_TEST_AGENT_AREAS = [
   'inventory/suggested-je',
   'inventory/audit-detail',
   'inventory/variance-component',
-  // DMAAI overlay (analyzer worklist persistence)
+  // DMAAI overlay: the latest analysis run (Home and Transactions read it).
+  // aai-responses / aai-save-responses were called only by accounting-dmaais.html
+  // and left with it (retired 2026-12-01); the agent still serves both.
   'inventory/integrity/aai-analysis-latest',
-  'inventory/integrity/aai-responses',
-  'inventory/integrity/aai-save-responses',
   // DMAAI account resolver — per-account 4152-model vs 4240-GL pivot + mismatch
   // flags for the analyst Transaction-Variance analyzer + Home txv card diagnosis.
   // Read the same view at two depths (compact card line + full details analyzer).

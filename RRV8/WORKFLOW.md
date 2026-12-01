@@ -115,8 +115,9 @@ As of the latest commit, V8 has:
 
 - **22 tracked pages under `RRV8/`** (`git ls-files 'RRV8/*.html' | wc -l`,
   measured 2026-09-05). The inventory/accounting surfaces among them are
-  `inventory-transactions.html`, `accounting-dmaais.html`,
-  `inventory-asof.html` and `inventory-cardex-variance.html`, with the
+  `inventory-transactions.html`, `inventory-asof.html` and
+  `inventory-cardex-variance.html` (`accounting-dmaais.html` was retired
+  2026-12-01), with the
   accountant/analyst working palette in `home.html`.
   ~~**Five pages**: `inventory-reconciliation.html`, …~~ &mdash; that page
   was deleted 2026-07-02; the other four still ship.

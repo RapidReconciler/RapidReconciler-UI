@@ -2,7 +2,8 @@
 """
 extract-dmaai-analysis.py — read a JDE DMAAI analyzer workbook
 (`JDE DMAAIs Analysis {YYYY-MM-DD}.xlsx`) and emit the JSON sidecar
-that powers `RRV8/accounting-dmaais.html`.
+that powered `RRV8/accounting-dmaais.html` (retired 2026-12-01). Home and
+Transactions still read the same shape, from `inventory/integrity/aai-analysis-latest`.
 
 Output shape is defined in `docs/plans/dmaai-page-overlay-table.md` §4.
 

@@ -296,8 +296,9 @@ const filterBtn = e.target.closest('[data-action="filter-col"]');
 if (filterBtn) { e.stopPropagation(); openColumnFilterPopover(...); return; }
 ```
 
-Reference implementation: every column on the DMAAI module grids
-(`RRV8/accounting-dmaais.html`).
+Reference implementation: the As Of Details grid (`RRV8/inventory-asof.html`,
+`openColumnFilterPopover`). It was the DMAAI module grids on
+`accounting-dmaais.html` until that page was retired (owner 2026-12-01).
 
 ## 10. State key naming
 
@@ -322,8 +323,7 @@ per-visit &ldquo;find,&rdquo; not a saved preference.
 | Page | Header layout | `.grid-pill` cluster | Drag-to-reorder | Click-to-sort | Search | Column filter | Notes |
 |---|---|---|---|---|---|---|---|
 | `inventory-transactions.html` (Details grid) | ✓ | ✓ | ✓ | ✓ | ✓ | &mdash; | Original reference; column filter to be added |
-| `accounting-dmaais.html` (module grids) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Reference implementation for column filter |
-| `inventory-asof.html` (Details grid) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Adds row-expand for lot detail (item rollup is the default view) |
+| `inventory-asof.html` (Details grid) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Reference implementation for column filter (since `accounting-dmaais.html` was retired, 2026-12-01). Adds row-expand for lot detail (item rollup is the default view) |
 | `inventory-cardex-variance.html` (Details grid) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | Default sort: adjAmount desc (biggest hits first). Reason chip on Amount/Quantity. Hero pairs Recon-authoritative cardex impact with the per-item grid sum. |
 | `inventory-account-rollforward.html` (Roll forward grid) | ✓ | ✓ | &mdash; | ✓ | ✓ | &mdash; | Read-only analyst grid. Header cluster (search + Excel + count), click-to-sort, sticky header, search. Drag-reorder / column chooser / per-column filter intentionally omitted — every roll-forward column is signal, so hide/reorder add little here. |
 | `transit.html` (every tab's grid, UI-240) | ✓ | ✓ | &mdash; | ✓ | ✓ | &mdash; | Drawn in Home's On Hand markup since slice 2 (an `.acct-snapshot` card, the `.perp-resid` toolbar, a `.perp-grid` table, all from `home-frame.css`). One page-local `Grid` serves all eight tabs at the Account Roll Forward level: search with the `^` anchor, Excel of what is shown, count, click-to-sort, sticky header. Orders (lines in transit) and Excluded Orders (DAC-94, the same columns and totals) add row selection for Exclude / Un-exclude and their quick-filter pills. Drag-reorder, column chooser and per-column filter are not built on In Transit's grids, its drill-ins included. |
