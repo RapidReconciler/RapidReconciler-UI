@@ -1658,6 +1658,7 @@ window.RRV8 = window.RRV8 || {};
     '- THE REMEDY FORK, decided by that validation, not by RR: (a) if JDE itself is out of balance (F4111 does not sum to F41021 in JDE), the variance is REAL — fix it at the source in JDE. The common real case is F41021 not updating for one or more cardex transactions (a system glitch that needs IT). An RR adjustment is at best a stopgap. (b) If JDE ties but RR still shows a variance, RR\'s load/roll is the artifact (e.g. F4111 and F41021 captured out of sync during a live load) — sync RR to the JDE figure with the in-place, reversible Adjust Beginning Balance.',
     '- ADJUST BEGINNING BALANCE has three presets: Clear to JDE (sets the opening so the variance nets to zero — use when JDE is confirmed correct and the variance is an RR-only artifact), Zero opening (opening qty and amount set to 0), and Manual (type the known-correct opening qty and amount — use after a JDE correction or a UOM change). Every adjustment is logged and reversible from the Adjustment ledger.',
     '- DO NOT auto-classify a real glitch vs load-timing noise from RR data. Both can persist (especially from the initial baseline perpetual build), and RR cannot see live JDE, so a heuristic would only guess. Surface the variance and the two sums (F4111 total vs F41021 on-hand); let the analyst\'s JDE validation determine the cause. Name a LIKELY cause tentatively if asked, never as a verdict.',
+    '- MULTIPLE COSTS OVERRIDES THE FORK. When the Multiple Costs check flags an item, more than one F4105 cost method carries the Sales/Inventory flag (COCSIN = I) for that item, branch, location and lot, and only one may. RR cannot pick one, so it values the item\'s on-hand at ZERO: units tie and the amount is off in RR while JDE itself ties. That is NOT a load artifact, so do NOT Adjust Beginning Balance. The fix is in JDE on Cost Revisions (P4105): keep the Sales/Inventory flag on the one method that values inventory, and the next data refresh revalues the item. The rows are different cost methods, never "duplicate costs".',
     '- Quantity first: when units are off, lead with the quantity — the dollars usually follow at cost. Amount-only (units tie, value off) points at cost/valuation, not counting.',
     '- Cardex variance CANNOT be journaled — people try. It is analyst / operations work: fix the data at the source in JDE, or apply the in-place reversible sync once JDE is validated. The accountant\'s journal entry never touches it.',
     '- Audience is a JDE-fluent analyst: F4111, F41021, P4111, ILIPCD, UOM, cost method / level are fine; no SQL or plumbing terms.'
@@ -4513,7 +4514,9 @@ window.RRV8.integrityCount = function (rows) {
     if (!r) return;
     var it = r.ShortItem == null ? r.shortitem : r.ShortItem;
     if (it == null || String(it).trim() === '') it = (r.ItemNumber == null ? r.itemnumber : r.ItemNumber);
-    var br = r.BranchPlant == null ? r.branchplant : r.BranchPlant;
+    // v_integrity6_duplicate_costs (Multiple Costs) names the column Branch, not
+    // BranchPlant. Without the fallback one item at two branches counted as one.
+    var br = r.BranchPlant != null ? r.BranchPlant : r.branchplant != null ? r.branchplant : r.Branch;
     if (it == null || String(it).trim() === '') return;    // no item key on this row — cannot claim an item count for it
     keyed++;
     var k = String(it).trim() + '\x01' + String(br == null ? '' : br).trim();

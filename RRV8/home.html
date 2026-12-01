@@ -10802,6 +10802,30 @@
           return { id: key, prio: prio, state: 'attention', title: title, factTitle: title,
             detailHtml: detail, factDetail: fact, actionHtml: _view, rows: rows };
         }
+        // MULTIPLE COSTS — more than one F4105 cost method flagged COCSIN = 'I' for the
+        // same item, branch, location and lot. usp6_002_set_up re-flags the whole group
+        // to 'D' so the perpetual merge cannot fail, which leaves the item with NO
+        // inventory cost: v6_006_perpetual values its on-hand at zero (measured
+        // 2026-12-01 on Scratch, rolled back: 800.00 -> 0.00). The run still succeeds,
+        // so nothing else on the page says why the balance is short. VALC also posts a
+        // Home message to this database's analysts and administrators after any run that
+        // flags rows (MultipleCostsAlertService). Never call it "duplicate": the rows are
+        // not duplicates by the table's key, and that word sends IT after a key
+        // violation. Method: AnalysisGuides/multiple-costs-integrity-analysis.md.
+        if (key === 'multicost') {
+          var mcDetail = nTxt + ' on company ' + esc(String(co))
+            + ' &middot; more than one cost method is the inventory cost, so these items are valued at zero &mdash; keep one in JD Edwards';
+          var mcFact = nTxt + ' (MULTIPLE COSTS: in F4105 more than one cost method is flagged as the'
+            + ' sales/inventory cost (COCSIN = I) for the same item, branch, location and lot. Only one may be.'
+            + ' RapidReconciler cannot choose between them, so it values those items\' on-hand at zero (unit'
+            + ' cost 0) until exactly one method is flagged, and for them the on-hand no longer ties to the'
+            + ' cardex or the GL. The rows are not duplicates: each is a different'
+            + ' cost method. The fix is in JD Edwards on Cost Revisions (P4105): keep the Sales/Inventory flag'
+            + ' on the one method that values inventory and clear it from the others. The next data refresh'
+            + ' revalues the items. It is never a journal entry, and it is not a RapidReconciler data problem.)';
+          return { id: key, prio: prio, state: 'attention', title: title, factTitle: title,
+            detailHtml: mcDetail, factDetail: mcFact, actionHtml: _view, rows: rows };
+        }
         // FROZEN COST — at Full tier the AI gets the DIAGNOSIS, not the headcount.
         // "301 items flagged" tells the analyst nothing they cannot see, and the row
         // count is the least interesting thing about this report: the flagged rows
@@ -10923,7 +10947,10 @@
       // "GL Class Integrity" — the same name the integrity report carries elsewhere
       // in the product (see the glclass entry in the integrity map below). "GL-Class"
       // on its own read as a field name rather than a check (owner 2026-08-09).
-      _analystIntegrityCheck(scratch, 'glclass', 'GL Class Integrity', co, 3)
+      _analystIntegrityCheck(scratch, 'glclass', 'GL Class Integrity', co, 3),
+      // Ranked just after GL Class: a flagged item's on-hand is valued at zero, so it
+      // no longer ties to the cardex or the GL until JDE is corrected.
+      _analystIntegrityCheck(scratch, 'multicost', 'Multiple Costs', co, 4)
     ]).then(function (checks) {
       // UI-80 — 'open' is a check that ran and could not answer. It is neither
       // attention-worthy nor cleared, so it must not be counted as either and must
@@ -12637,7 +12664,21 @@
     // today. If a customer report ever shows a row with two blank class cells, that
     // is the arm firing — not a rendering bug.
     glclass: { view: 'v_integrity5_gl_class',    demoFile: 'v-integrity5-gl-class',    dot: 'intgGlcDot', file: 'GLClassIntegrity', title: 'GL Class Integrity',
-               cols: ['CompanyNumber', 'BranchPlant', 'ItemNumber', 'BranchClass', 'LocationClass', 'Location', 'Lot', 'StockType', 'ThirdItem', 'Description'] }
+               cols: ['CompanyNumber', 'BranchPlant', 'ItemNumber', 'BranchClass', 'LocationClass', 'Location', 'Lot', 'StockType', 'ThirdItem', 'Description'] },
+    // MULTIPLE COSTS, never "duplicate costs" (owner 2026-12-01): the F4105 rows are
+    // not duplicates by the table's key (item, branch, location, lot, cost METHOD),
+    // so "duplicate" sends IT looking for a key violation that is not there. What is
+    // wrong is that more than one cost method carries COCSIN = 'I', the flag that
+    // says which cost values inventory, and only one may. usp6_002_set_up re-flags
+    // every such group to 'D' so the perpetual merge cannot fail on it, and the view
+    // reports the 'D' rows. The price is that the item then has no inventory cost:
+    // v6_006_perpetual values its on-hand at ZERO (measured 2026-12-01 on Scratch,
+    // rolled back: 800.00 -> 0.00, job still succeeds). The view keeps its old name
+    // because V7's Services read it by that name.
+    multicost: { view: 'v_integrity6_duplicate_costs', demoFile: 'v-integrity6-duplicate-costs', dot: 'intgMcDot', file: 'MultipleCosts', title: 'Multiple Costs',
+               cols: ['CompanyNumber', 'Branch', 'ShortItem', 'ItemNumber', 'Location', 'Lot', 'Method', 'Cost'],
+               num:  ['Cost'],
+               hideEmpty: ['Location', 'Lot'] }
   };
   function _intgActiveCoSet() {
     var s = {}; ((_acctData && _acctData.companies) || []).forEach(function (c) { s[String(c.co).trim()] = 1; }); return s;
@@ -12722,7 +12763,9 @@
     // it, so they get readable labels instead of the old squeezed 'Br Class'.
     // ItemClass and the computed Mismatch were removed 2026-08-25 (owner's ruling);
     // their labels go with them, or the map advertises columns no report renders.
-    BranchClass: 'Branch Class', LocationClass: 'Location Class'
+    BranchClass: 'Branch Class', LocationClass: 'Location Class',
+    // Multiple Costs: the cost method (F4105 COLEDG) and its unit cost (COUNCS).
+    Method: 'Cost Method',      Cost: 'Unit Cost'
   };
   // Per-column <th title> overrides. Empty since the computed `Mismatch` column was
   // removed 2026-08-25 — it was the only entry, and it was here because a hover on
