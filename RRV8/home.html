@@ -3518,11 +3518,12 @@
   //
   // ⚠ NOT the same case as the Review Job Schedule row restored in this same commit.
   // That row's page still documents the Home dot it feeds and nothing links the page;
-  // this row was removed on purpose. accounting-dmaais.html is reachable from the
-  // Analyst Data Health Model DMAAI band's "DMAAIs" link (UI-219, 2026-10-26). This note
-  // used to say "from both home.html and sidebar.js"; neither was true then (the sidebar
-  // is never mounted, and _txvDmaaiHref has no caller), which is how the page went
-  // unreachable unnoticed.
+  // this row was removed on purpose. ⚠ accounting-dmaais.html HAS NO CLICKABLE INBOUND
+  // LINK AGAIN, by the owner's choice: the Analyst Data Health Model DMAAI band's "DMAAIs"
+  // link (UI-219, 2026-10-26) was removed on 2026-12-01 (owner: "remove the button
+  // indicated"). The sidebar that links it is never mounted (nothing calls mountSidebar)
+  // and _txvDmaaiHref has no caller, so the page opens only by its URL. If it needs a way
+  // in again, that is a new ruling, not a regression to restore silently.
 
   // Warm the classifier's DMAAI universe — mirrors Reconciliation's
   // preloadDmaaisInBackground (POST /inventory/integrity[v_integrity_jde_aais])
@@ -11458,17 +11459,10 @@
     var dbn = (activeDb() && activeDb().n) || '';
     var href = 'accounting-model-review.html?company=' + encodeURIComponent(co || '') + (dbn ? '&db=' + encodeURIComponent(dbn) : '');
     var open = aiOrViewBtn(href, { subject: 'the model DMAAI review' });
-    // UI-219 (owner ruling 2026-10-26: "Link it from the Analyst view"). The DMAAIs page
-    // holds the model baseline, its approval status and the rule findings by module, and
-    // until this link nothing a user could click reached it (its only inbound links were
-    // the never-mounted sidebar and _txvDmaaiHref, which has no caller). It opens on the
-    // Model tab, where the baseline and its verdict live. The page reads the active DB
-    // itself and takes no ?db=.
-    var dmaais = '<a class="alh-act ghost" data-alh-dmaais href="accounting-dmaais.html?tab=model'
-      + (co ? '&company=' + encodeURIComponent(co) : '') + '"'
-      + ' title="Open the DMAAIs page: the model baseline, its approval status and the rule findings"'
-      + ' aria-label="Open the DMAAIs page: the model baseline, its approval status and the rule findings">'
-      + 'DMAAIs <span aria-hidden="true">&rarr;</span></a>';
+    // NO "DMAAIs →" LINK HERE. UI-219 (2026-10-26, "Link it from the Analyst view") put one
+    // beside the AI/View button; the owner removed it on 2026-12-01 ("remove the button
+    // indicated"). The band's only actions are the routing list and AI/View.
+    // Tools/test-dmaais-link.js fails if it comes back.
     // "Model DMAAI Table" (owner 2026-08-09). The 4152 number and the document type
     // moved into the routing-list caption: they identify the table for someone
     // opening it, and neither changes what the analyst does with the headline.
@@ -11486,7 +11480,7 @@
       return '<div class="alh-model-row">'
         + title()
         + '<span class="alh-model-d">Couldn’t read the model table just now &mdash; reload the page to try again.</span>'
-        + open + dmaais + '</div>';
+        + open + '</div>';
     }
     var glSet = {}, acctSet = {}, dtSet = {};
     routes.forEach(function (r) {
@@ -11574,7 +11568,6 @@
           ? '<button type="button" class="alh-disc" aria-expanded="false" data-alh-target="analystModelList">Routing list <span class="alh-car" aria-hidden="true">&#9662;</span></button>'
           : '')
       + open
-      + dmaais
       + '</div>'
       + (routes.length
           ? ('<div class="alh-model-wrap" id="analystModelList">'
@@ -17121,13 +17114,34 @@
   function renderWhatsNew(host, w, dbName) {
     if (!w || w.seen || !w.lines || !w.lines.length) { host.hidden = true; host.innerHTML = ''; return; }
     var when = whatsNewDate(w.released);
-    host.innerHTML = '<div class="msg-card" data-bundle="' + mcEscape(w.bundleId) + '">'
+    var n = w.lines.length;
+    // A BAND, FOLDED EVERY TIME HOME LOADS (owner 2026-12-01: "This should be a band default collapsed", on a
+    // screenshot of the open card pushing the analyst's day below the fold). The head says what it is, when it was
+    // released and how many changes it holds; the bullets open under it. Not remembered: like VALC's Posted
+    // messages band (VLC-347), it starts folded on each visit. Closing it for good is still the x.
+    host.innerHTML = '<div class="msg-card whatsnew-band" data-bundle="' + mcEscape(w.bundleId) + '">'
       + '<button type="button" class="msg-dismiss" data-whatsnew-dismiss title="Dismiss" aria-label="Dismiss">&times;</button>'
-      + '<p class="msg-subject">What&rsquo;s new in RapidReconciler</p>'
-      + (when ? '<p class="whatsnew-date">Released ' + mcEscape(when) + '</p>' : '')
-      + '<ul class="whatsnew-list">' + w.lines.map(function (l) { return '<li>' + mcEscape(l) + '</li>'; }).join('') + '</ul>'
+      + '<button type="button" class="whatsnew-toggle" data-whatsnew-toggle aria-expanded="false" aria-controls="whatsNewBody">'
+      +   '<span class="adm-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>'
+      +   '<span class="whatsnew-head"><span class="msg-subject">What&rsquo;s new in RapidReconciler</span>'
+      +   '<span class="whatsnew-date">' + (when ? 'Released ' + mcEscape(when) + ' &middot; ' : '')
+      +     n + (n === 1 ? ' change' : ' changes') + '</span></span>'
+      + '</button>'
+      + '<div class="whatsnew-body" id="whatsNewBody" data-whatsnew-body hidden>'
+      +   '<ul class="whatsnew-list">' + w.lines.map(function (l) { return '<li>' + mcEscape(l) + '</li>'; }).join('') + '</ul>'
+      + '</div>'
       + '</div>';
     host.hidden = false;
+    var card = host.querySelector('.whatsnew-band'), tog = host.querySelector('[data-whatsnew-toggle]'),
+        body = host.querySelector('[data-whatsnew-body]');
+    if (tog && body) {
+      tog.addEventListener('click', function () {
+        var open = !!body.hidden;   // folded now, so this click opens it
+        body.hidden = !open;
+        tog.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (card) card.classList.toggle('is-open', open);
+      });
+    }
     var b = host.querySelector('[data-whatsnew-dismiss]');
     b.addEventListener('click', function () {
       b.disabled = true;

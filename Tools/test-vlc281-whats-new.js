@@ -15,9 +15,11 @@
  *   W5  a failed fetch (a VALC without the route answers 404) leaves the card hidden and throws nothing
  *   W6  wiring: loadActiveDbSurfaces calls loadWhatsNew, and resetScopedState empties #whatsNew (a source check,
  *       labelled as one: those two functions call twenty others, which this harness does not stub)
+ *   W7  a band folded by default (owner 2026-12-01): the head carries the date and the change count, the list
+ *       starts hidden, one click opens it and the next folds it
  *
  * MUTATION ARMS (each must redden at least one assertion): the seen check removed; the switch guard removed;
- * mcEscape bypassed on the lines.
+ * mcEscape bypassed on the lines; the band drawn open.
  */
 'use strict';
 const fs = require('fs');
@@ -63,19 +65,26 @@ function check(name, ok, detail) {
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 
-/** A host element: innerHTML is a string, and the one button the card draws is a fake with a click listener. */
+/** A host element: innerHTML is a string; the dismiss button, the band toggle, its body and the card are fakes. */
 function fakeHost() {
-  const host = { hidden: true, _html: '', button: null };
+  const host = { hidden: true, _html: '', button: null, toggle: null, body: null, card: null };
+  const clickable = () => ({ disabled: false, _click: null, attrs: {},
+    addEventListener(t, f) { if (t === 'click') this._click = f; }, setAttribute(k, v) { this.attrs[k] = v; } });
   Object.defineProperty(host, 'innerHTML', {
     get() { return this._html; },
     set(v) {
       this._html = v;
-      this.button = /data-whatsnew-dismiss/.test(v)
-        ? { disabled: false, _click: null, addEventListener(t, f) { if (t === 'click') this._click = f; } }
+      this.button = /data-whatsnew-dismiss/.test(v) ? clickable() : null;
+      this.toggle = /data-whatsnew-toggle/.test(v) ? clickable() : null;
+      // the body's initial hidden state is whatever the markup says
+      this.body = /data-whatsnew-body/.test(v) ? { hidden: /data-whatsnew-body[^>]*\shidden[\s>]/.test(v) } : null;
+      this.card = /whatsnew-band/.test(v)
+        ? { open: false, classList: { toggle(c, on) { if (c === 'is-open') host.card.open = !!on; } } }
         : null;
     },
   });
-  host.querySelector = sel => (sel === '[data-whatsnew-dismiss]' ? host.button : null);
+  host.querySelector = sel => ({ '[data-whatsnew-dismiss]': host.button, '[data-whatsnew-toggle]': host.toggle,
+    '[data-whatsnew-body]': host.body, '.whatsnew-band': host.card })[sel] || null;
   return host;
 }
 
@@ -168,6 +177,22 @@ async function run(src, label) {
     check('W5 a 404 leaves the card hidden, quietly', !threw && h.host.hidden === true);
   }
 
+  // W7 (owner 2026-12-01: "This should be a band default collapsed")
+  {
+    const h = harness(src, () => ok({ whatsNew: CARD }));
+    h.ctx.loadWhatsNew(); await tick(); await tick();
+    check('W7 the head says the release date and how many changes', /Released [^<]*&middot; 2 changes/.test(h.host.innerHTML));
+    check('W7 it draws folded: the list hidden, the toggle not expanded', !!h.host.body && h.host.body.hidden === true
+      && /data-whatsnew-toggle aria-expanded="false"/.test(h.host.innerHTML));
+    const t = h.host.toggle;
+    if (t && t._click) t._click();
+    check('W7 a click opens it', !!h.host.body && h.host.body.hidden === false && t && t.attrs['aria-expanded'] === 'true'
+      && h.host.card && h.host.card.open === true);
+    if (t && t._click) t._click();
+    check('W7 a second click folds it', !!h.host.body && h.host.body.hidden === true && t.attrs['aria-expanded'] === 'false'
+      && h.host.card.open === false);
+  }
+
   // W6 (source check, see the header)
   {
     const surfaces = extractFn(src, 'loadActiveDbSurfaces');
@@ -191,6 +216,7 @@ function mutate(src, from, to) {
     ['seen check removed', s => mutate(s, 'if (!w || w.seen ||', 'if (!w ||')],
     ['switch guard removed', s => mutate(s, 'if (whatsNewDbName() === dbName) renderWhatsNew', 'renderWhatsNew')],
     ['lines not escaped', s => mutate(s, "'<li>' + mcEscape(l) + '</li>'", "'<li>' + l + '</li>'")],
+    ['band drawn open', s => mutate(s, 'data-whatsnew-body hidden>', 'data-whatsnew-body>')],
   ];
   let armsOk = 0;
   for (const [name, f] of arms) {
