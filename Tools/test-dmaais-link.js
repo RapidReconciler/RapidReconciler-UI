@@ -7,8 +7,8 @@
  * 2026-12-01 the owner removed it ("remove the button indicated", on a screenshot of that button). This test
  * now locks in the removal, so the link cannot come back by a stale merge or a well-meant "restore".
  *
- * CONSEQUENCE, accepted with the ruling: accounting-dmaais.html again has no clickable inbound link. The
- * sidebar that links it is never mounted (nothing calls RRV8.mountSidebar) and _txvDmaaiHref has no caller.
+ * The page itself was then retired the same day (owner: "We can retire that page"); test-dmaais-verdict.js
+ * V8 holds that no RRV8 page links it. This test keeps the band's own shape: no link, AI/View kept.
  *
  * The shipped _analystModelBandHtml is EXTRACTED from home.html and run, so this exercises the real text.
  *

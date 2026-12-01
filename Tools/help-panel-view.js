@@ -83,7 +83,7 @@ function stubEl(id, cls, extra) {
 function panelView(page, opts) {
   const pageHtml = (opts && opts.pageHtml) || read(page);
   // Both triggers help-sidebar.js wires: the standard "?" from <body data-help-src>, and the legacy
-  // .help-pill[data-help-src] button (accounting-dmaais.html still uses one).
+  // .help-pill[data-help-src] button (accounting-dmaais.html used one until it was retired, 2026-12-01).
   const body = pageHtml.match(/<body\b[^>]*>/);
   const pill = pageHtml.match(/<button\b[^>]*\bclass="help-pill"[^>]*>/);
   // `opts.src` names one trigger's target directly: a band's .band-help pill (help-sidebar.js, 2026-11-25), of

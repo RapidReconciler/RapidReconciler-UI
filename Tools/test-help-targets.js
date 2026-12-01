@@ -76,14 +76,7 @@ const all = (html, re) => [...html.matchAll(re)].map((m) => m[1].replace(/&helli
 const h1 = (html) => one(html, /<h1 class="page-title"[^>]*>([^<]+)</, 'h1.page-title');
 
 const CONTENT = [
-  { page: 'RRV8/accounting-dmaais.html', was: '../RRUniversity/administrator-start-here.html#accounting-setup',
-    labels: (h) => [
-      one(h, /class="worklist-title"[^>]*>([^<]+)</, 'Fix first title'),
-      one(h, /id="js-card-ask-customer"[\s\S]*?class="worklist-title"[^>]*>([^<]+)</, 'Ask the customer title'),
-      one(h, /id="js-save-discard"[^>]*>([^<]+)</, 'Discard'),
-      ...all(h, /class="tab-pill[^"]*"[^>]*data-tab="[^"]+"[^>]*>\s*([A-Za-z][A-Za-z ]+?)\s*</g),
-    ],
-    forbid: [] },
+  // accounting-dmaais.html had an entry here until the page was retired (owner 2026-12-01).
   { page: 'RRV8/admin-activity-log.html', was: '../RRUniversity/administrator-start-here.html#system-health',
     heading: /Activity Log/,
     labels: (h) => [one(h, /class="card-title"[^>]*>(Recent events)</, 'Recent events'),

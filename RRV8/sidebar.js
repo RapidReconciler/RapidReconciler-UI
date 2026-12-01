@@ -382,20 +382,20 @@ ${adminSection}
     </div>
   </div>
 
-  <!-- Status panel — four indicators. DMAAIs is a clickable
-       nav row that doubles as a preload-state indicator: the dot
-       paints green/amber/red driven by setDmaaiStatus() the same
-       way it did when it lived on the Accounting accordion header.
+  <!-- Status panel — four indicators. DMAAIs is a preload-state
+       indicator: the dot paints green/amber/red driven by
+       setDmaaiStatus(). It was a link to accounting-dmaais.html until
+       that page was retired (owner 2026-12-01); it is a plain row now.
        Agent answers "can the browser reach the data-services agent
        at all?" — distinct from System Status, which answers "is the
        SQL roll-forward job running cleanly?" The /poll loops on
        Reconciliation and Transactions drive it; non-polling pages
        seed from the last cached outcome in sessionStorage. -->
   <div class="sidebar-status">
-    <a href="accounting-dmaais.html" class="sidebar-status-row${cls('dmaais')}" data-nav-page="dmaais" title="${escapeHtml(dotTitle)}">
+    <div class="sidebar-status-row${cls('dmaais')}" data-nav-page="dmaais" title="${escapeHtml(dotTitle)}">
       <span class="sidebar-status-dot${dotCls}" id="js-dmaai-dot"></span>
       <span class="sidebar-status-label">DMAAIs</span>
-    </a>
+    </div>
     <div class="sidebar-status-row" id="js-validation-row">
       <span class="sidebar-status-dot" id="js-validation-dot" title="Inventory Validation &mdash; not checked yet"></span>
       <span class="sidebar-status-label">Inventory Validation</span>
@@ -1272,8 +1272,8 @@ ${adminSection}
         // UI-80 — this was the green branch, so any status value this build does
         // not know reported success. A newer Services jar naming a state we have
         // never seen would have read as a healthy job. Say what is true and take
-        // no colour. Same treatment as the unrecognized model-approval state in
-        // accounting-dmaais.html: make no claim.
+        // no colour. Same treatment the retired accounting-dmaais.html gave an
+        // unrecognized model-approval state: make no claim.
         console.warn('[sidebar] unrecognized jobStatus:', status);
         sysDot.title = 'System Status — unrecognized job state: ' + status;
       }

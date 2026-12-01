@@ -6,7 +6,8 @@
    this so the workbooks look like one product (UI-32).
 
    WHY THIS FILE EXISTS. The same function was copy-pasted into home.html,
-   accounting-dmaais.html and inventory-variance-source.html. Three private
+   accounting-dmaais.html and inventory-variance-source.html (both since
+   retired). Three private
    copies of one template is three ways for the exports to drift apart, and the
    drift would show up in a customer's inbox rather than in a test. Extracted
    2026-08-07 when a fourth page needed it.
