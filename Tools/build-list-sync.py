@@ -1,0 +1,540 @@
+#!/usr/bin/env python
+"""Fold each recorded Build List meeting into the worklist rows it holds up (HK-54).
+
+WHY. The Build List's Update button (VALC, BuildListService.record) tests the answers and writes two
+tables, build_list_meetings and build_list_items. Nothing else. Until this tool, a meeting reached
+WORKLIST.md only when a session happened to query Postgres by hand: VLC-306's 1 December block was
+written that way. The owner, 2026-12-02: "Can it update the worklist and any other document changes?"
+VALC itself must not write WORKLIST.md: the file lives on the dev box, outside every repo, and the QAv8
+and Prodv8 VALCs run in containers that cannot reach it.
+
+WHAT IT WRITES. For every recorded meeting, and every live row one of its items names (Edward's
+data-row, or a row in a "Holds up" line), one block in that row's section, right under its
+**Waiting on:** line (else **Status:**), newest meeting on top:
+
+    <!-- build-list-fold m-1201 2026-12-01T16:59:41.849480Z -->
+    **Build List meeting Tuesday 1 December (m-1201), recorded 2026-12-01 16:59Z:**
+    - ☑ item 1, *Entra registration for the console*: Application (client) ID `697f...`
+    - ☐ item 2, *Front-end App Service*: open, so VALC moves it to the next meeting
+    <!-- /build-list-fold m-1201 -->
+
+The marker carries the meeting's updated_at, so a re-run changes nothing and a later Update of the same
+meeting replaces its block in place. The tool never changes a status, a Waiting on line, the page, or any
+doc: those need judgement, and the SessionStart line asks the next session for it.
+
+WHICH ITEMS a meeting's block lists: those recorded done in it (done_in), and those saved by its latest
+Update (updated_at equals the meeting's, the same instant in one transaction). An item left open and then
+re-saved by a LATER meeting drops out of the earlier block; run this after each Update (the SessionStart
+check says when one is waiting) and the earlier block is already written.
+
+ROWS it skips, and says so: a row with no section in WORKLIST.md (closed, or never filed), and a row held
+by another session (**Held by:**), whose holder owns its text. A skipped held row stays pending in --check.
+
+    python Tools/build-list-sync.py --by "<session name>"   fold every pending meeting in
+    python Tools/build-list-sync.py --dry-run              say what would change, write nothing
+    python Tools/build-list-sync.py --check                one line for the SessionStart hook; reads only
+    python Tools/build-list-sync.py --self-test
+
+Reads Postgres through psql with the dev VALC's settings (RR_PSQL, RR_PGHOST, RR_PGPORT, RR_PGUSER,
+RR_PGDB, RR_PGPASSWORD override them) and the page from the Valc main clone (RR_BUILD_LIST_PAGE).
+"""
+import argparse
+import html
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORKSPACE = r"C:\source\repos"
+PAGE = os.environ.get("RR_BUILD_LIST_PAGE") or os.path.join(
+    WORKSPACE, "RapidReconciler-Valc", "src", "main", "resources", "static", "docs", "build-list.html")
+PSQL = os.environ.get("RR_PSQL", r"C:\Program Files\PostgreSQL\16\bin\psql.exe")
+PG = {
+    "host": os.environ.get("RR_PGHOST", "localhost"),
+    "port": os.environ.get("RR_PGPORT", "5432"),
+    "user": os.environ.get("RR_PGUSER", "valc"),
+    "db": os.environ.get("RR_PGDB", "valc"),
+    "pw": os.environ.get("RR_PGPASSWORD", "valc"),
+}
+ANSWER_CHARS = 160
+NOTE_CHARS = 400
+
+_claim = None
+
+
+def claim():
+    """worklist-claim.py, loaded by path (hyphenated name): its Lock, read, write, backup and HELD."""
+    global _claim
+    if _claim is None:
+        spec = importlib.util.spec_from_file_location("worklist_claim", os.path.join(HERE, "worklist-claim.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _claim = mod
+    return _claim
+
+
+# ---------------------------------------------------------------- the page (mirrors BuildListService.parse)
+
+SECTION = re.compile(r"<section\b([^>]*)>(.*?)</section>", re.S)
+ARTICLE = re.compile(r"<article\b([^>]*)>(.*?)</article>", re.S)
+ATTR = re.compile(r'([a-zA-Z][\w-]*)="([^"]*)"')
+H2 = re.compile(r"<h2[^>]*>(.*?)</h2>", re.S)
+STRONG = re.compile(r"<strong>(.*?)</strong>", re.S)
+HOLDS = re.compile(r'<p class="holds">(.*?)</p>', re.S)
+FIRST_P = re.compile(r"<p>(.*?)</p>", re.S)
+ROW_ID = re.compile(r"\b[A-Z]{2,4}-\d+\b")
+
+
+def text(s):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", s or ""))).strip()
+
+
+def attrs(tag):
+    return dict(ATTR.findall(tag))
+
+
+def asks(s):
+    """data-asks "guid:Application (client) ID; host:Host name" to [(key, label, type)], keys as VALC makes them."""
+    out = []
+    for a in [x.strip() for x in (s or "").split(";") if x.strip()]:
+        c = a.find(":")
+        typ, label = (a[:c].strip(), a[c + 1:].strip()) if c > 0 else ("text", a)
+        out.append((re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", label.lower())), label, typ))
+    return out
+
+
+def short_title(item_text, row):
+    """Edward's items have no <strong>: the first <p> reads 'VLC-306 Fill in what ...'. Keep its first clause."""
+    t = item_text
+    if row and t.startswith(row):
+        t = t[len(row):].strip()
+    cut = min([i for i in (t.find(": "), t.find(". "), t.find(" (")) if i > 0] or [len(t)])
+    t = t[:cut].strip()
+    return t if len(t) <= 90 else t[:87].rstrip() + "..."
+
+
+def parse_page(src):
+    """{meeting_id: {"label", "date"}}, [item dicts in page order]."""
+    meetings, items = {}, []
+    for s in SECTION.finditer(re.sub(r"(?s)<!--.*?-->", "", src or "")):
+        a = attrs(s.group(1))
+        if a.get("class") != "meeting" or not a.get("id") or not a.get("data-date"):
+            continue
+        mid, body = a["id"], s.group(2)
+        h = H2.search(body)
+        meetings[mid] = {"label": text(h.group(1)).split("·")[0].strip() if h else mid, "date": a["data-date"]}
+        for art in ARTICLE.finditer(body):
+            ia = attrs(art.group(1))
+            if not ia.get("data-item"):
+                continue
+            ib = art.group(2)
+            who = ia.get("data-who", "daren")
+            row = ia.get("data-row")
+            st, fp, ho = STRONG.search(ib), FIRST_P.search(ib), HOLDS.search(ib)
+            if who == "daren" and st:
+                title = text(st.group(1)).rstrip(".")
+            else:
+                title = short_title(text(fp.group(1) if fp else ib), row)
+            rows = []
+            for r in ([row] if row else []) + (ROW_ID.findall(text(ho.group(1))) if ho else []):
+                if r not in rows:
+                    rows.append(r)
+            items.append({"id": ia["data-item"], "meeting": mid, "who": who, "title": title,
+                          "asks": asks(ia.get("data-asks")), "rows": rows})
+    return meetings, items
+
+
+# ---------------------------------------------------------------- the records
+
+TS = "to_char({c} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')"
+
+
+def psql(stmt):
+    env = dict(os.environ, PGPASSWORD=PG["pw"])
+    p = subprocess.run([PSQL, "-h", PG["host"], "-p", PG["port"], "-U", PG["user"], "-d", PG["db"],
+                        "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", stmt],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=30)
+    if p.returncode != 0:
+        raise RuntimeError("psql: " + p.stderr.decode("utf-8", "replace").strip())
+    return p.stdout.decode("utf-8", "replace").strip()
+
+
+def iso(ts):
+    return ts.replace(" ", "T") + "Z" if ts else None
+
+
+def load_records():
+    """(meetings {id: {updated_at, held_at, notes}}, items {id: {...}}) from VALC's two tables."""
+    m = json.loads(psql(
+        "SELECT coalesce(json_agg(t), '[]'::json) FROM (SELECT meeting_id, notes, "
+        + TS.format(c="updated_at") + " AS updated_at, " + TS.format(c="held_at") + " AS held_at "
+        "FROM build_list_meetings) t") or "[]")
+    i = json.loads(psql(
+        "SELECT coalesce(json_agg(t), '[]'::json) FROM (SELECT item_id, done, done_in, answers, check_state, "
+        "check_lines, " + TS.format(c="updated_at") + " AS updated_at FROM build_list_items) t") or "[]")
+    meetings = {r["meeting_id"]: {"updated_at": iso(r["updated_at"]), "held_at": iso(r["held_at"]),
+                                  "notes": r["notes"]} for r in m}
+    items = {}
+    for r in i:
+        items[r["item_id"]] = {"done": bool(r["done"]), "done_in": r["done_in"], "updated_at": iso(r["updated_at"]),
+                               "answers": json.loads(r["answers"]) if r["answers"] else {},
+                               "check_state": r["check_state"],
+                               "check_lines": json.loads(r["check_lines"]) if r["check_lines"] else []}
+    return meetings, items
+
+
+# ---------------------------------------------------------------- the blocks
+
+def one_line(v):
+    v = re.sub(r"\s+", " ", str(v)).strip().replace("`", "'")
+    return v if len(v) <= ANSWER_CHARS else v[:ANSWER_CHARS - 3].rstrip() + "..."
+
+
+def item_line(it, rec, mid):
+    name = ("item " + it["id"]) if it["id"].isdigit() else it["id"]
+    head = f"{name}, *{it['title']}*"
+    given = []
+    for key, label, typ in it["asks"]:
+        v = rec["answers"].get(key)
+        if v:
+            given.append(f'{label}: "{one_line(v)}"' if typ == "text" else f"{label} `{one_line(v)}`")
+    problems = [one_line(x) for x in rec["check_lines"]] if rec["check_state"] in ("warn", "fail") else []
+    if rec["done"] and rec["done_in"] == mid:
+        line = "- ☑ " + head + (": " + "; ".join(given) if given else "")
+        if problems:
+            line += " (its test warned: " + " ".join(problems) + ")"
+        return line
+    if rec["check_state"] == "fail":
+        return "- ☐ " + head + ": its test failed, so it stays open: " + " ".join(problems)
+    return "- ☐ " + head + ": open, so VALC moves it to the next meeting" + ("; recorded so far: " + "; ".join(given) if given else "")
+
+
+def meeting_items(mid, mrec, page_items, recs):
+    """The page's items, in page order, that this meeting's record covers."""
+    out = []
+    for it in page_items:
+        r = recs.get(it["id"])
+        if r and (r["done_in"] == mid or (mrec["updated_at"] and r["updated_at"] == mrec["updated_at"])):
+            out.append((it, r))
+    return out
+
+
+def blocks(page_meetings, page_items, mrecs, irecs):
+    """{row: [(meeting_id, stamp, [block lines])]} in meeting date order."""
+    by_row = {}
+    order = sorted(mrecs, key=lambda m: (page_meetings.get(m, {}).get("date", "9999"), m))
+    for mid in order:
+        mrec = mrecs[mid]
+        covered = meeting_items(mid, mrec, page_items, irecs)
+        if not covered:
+            continue
+        label = page_meetings.get(mid, {}).get("label", mid)
+        rec_at = (mrec["updated_at"] or "")[:16].replace("T", " ") + "Z"
+        rows = []
+        for it, _ in covered:
+            for r in it["rows"]:
+                if r not in rows:
+                    rows.append(r)
+        for row in rows:
+            lines = [f"<!-- build-list-fold {mid} {mrec['updated_at']} -->",
+                     f"**Build List meeting {label} ({mid}), recorded {rec_at}** (folded in by `Tools/build-list-sync.py`):"]
+            lines += [item_line(it, r, mid) for it, r in covered if row in it["rows"]]
+            if mrec.get("notes"):
+                lines.append(f'- Meeting note: "{one_line(mrec["notes"])[:NOTE_CHARS]}"')
+            lines.append(f"<!-- /build-list-fold {mid} -->")
+            by_row.setdefault(row, []).append((mid, mrec["updated_at"], lines))
+    return by_row
+
+
+# ---------------------------------------------------------------- the worklist
+
+def section(lines, row):
+    heads = [i for i, l in enumerate(lines) if l.startswith("### " + row + " ")]
+    if len(heads) != 1:
+        return None
+    s = heads[0]
+    e = next((i for i in range(s + 1, len(lines)) if lines[i].startswith("### ") or lines[i].startswith("## ")), len(lines))
+    return s, e
+
+
+def holder(lines, s, e):
+    for l in lines[s + 1:e]:
+        m = claim().HELD.match(l)
+        if m:
+            return m.group("who")
+        if claim().HELD_ANY.match(l):
+            return l
+    return None
+
+
+def apply(text_in, by_row, by=None):
+    """(new text, report lines, pending [(row, meeting)]). Pending = a block that should differ and was not written."""
+    crlf = "\r\n" in text_in
+    lines = text_in.replace("\r\n", "\n").split("\n")
+    report, pending = [], []
+    for row, entries in by_row.items():
+        for mid, stamp, block in entries:
+            sec = section(lines, row)
+            if sec is None:
+                report.append(f"{row}: no section in WORKLIST.md (closed or never filed); {mid} not folded")
+                continue
+            s, e = sec
+            start = next((i for i in range(s, e) if lines[i].startswith(f"<!-- build-list-fold {mid} ")), None)
+            if start is not None and lines[start] == block[0]:
+                continue   # this Update is already in
+            who = holder(lines, s, e)
+            if who and who != by:
+                report.append(f"{row}: held by {who}; {mid} left for the holder")
+                pending.append((row, mid))
+                continue
+            if start is not None:
+                end = next((i for i in range(start, e) if lines[i] == f"<!-- /build-list-fold {mid} -->"), None)
+                if end is None:
+                    report.append(f"{row}: the {mid} block has no closing marker; left alone")
+                    pending.append((row, mid))
+                    continue
+                lines[start:end + 1] = block
+                report.append(f"{row}: {mid} replaced (a later Update of that meeting)")
+                continue
+            anchor = next((i for i in range(s, e) if lines[i].startswith("**Waiting on:**")), None)
+            if anchor is None:
+                anchor = next((i for i in range(s, e) if lines[i].startswith("**Status:**")), s)
+            after = lines[anchor + 1] if anchor + 1 < len(lines) else ""
+            lines[anchor + 1:anchor + 1] = [""] + block + ([""] if after.strip() else [])
+            report.append(f"{row}: {mid} written")
+    out = "\n".join(lines)
+    return (out.replace("\n", "\r\n") if crlf else out), report, pending
+
+
+def pending_of(text_in, by_row):
+    """[(row, meeting)] whose current marker line is not in the row's section, held rows included.
+    Rows with no section are not pending: there is nowhere to fold them."""
+    todo = set()
+    lines = text_in.replace("\r\n", "\n").split("\n")
+    for row, entries in by_row.items():
+        sec = section(lines, row)
+        if sec is None:
+            continue
+        s, e = sec
+        for mid, _, block in entries:
+            if block[0] not in lines[s:e]:
+                todo.add((row, mid))
+    return sorted(todo)
+
+
+# ---------------------------------------------------------------- main
+
+def gather():
+    with open(PAGE, encoding="utf-8") as f:
+        pm, pi = parse_page(f.read())
+    mrecs, irecs = load_records()
+    return pm, blocks(pm, pi, mrecs, irecs), mrecs
+
+
+def check():
+    try:
+        pm, by_row, mrecs = gather()
+        wl = claim().read(claim().REAL_WORKLIST)
+    except Exception as e:
+        print(f"Build List fold-in: could not read the records ({type(e).__name__}: {str(e)[:160]}), so it was not checked.")
+        return 0
+    todo = pending_of(wl, by_row)
+    if not mrecs:
+        print("Build List fold-in: no meeting recorded yet.")
+    elif not todo:
+        last = max(mrecs, key=lambda m: mrecs[m]["updated_at"] or "")
+        print(f"Build List fold-in: every recorded meeting is in the worklist (latest Update: {last}, "
+              f"{(mrecs[last]['updated_at'] or '')[:16].replace('T', ' ')}Z).")
+    else:
+        meets = sorted({m for _, m in todo})
+        print("!! BUILD LIST: " + ", ".join(f"{m} recorded {(mrecs[m]['updated_at'] or '')[:16].replace('T', ' ')}Z" for m in meets)
+              + " is not folded into " + ", ".join(sorted({r for r, _ in todo}))
+              + '. Run: python Tools/build-list-sync.py --by "<your session name>", then do what it cannot:'
+              + " statuses and Waiting on lines, the page's comments, staged files, and docs an answer changes.")
+    return 0
+
+
+def run(by, dry):
+    pm, by_row, mrecs = gather()
+    c = claim()
+    with c.Lock(c.REAL_WORKLIST):
+        wl = c.read(c.REAL_WORKLIST)
+        new, report, pending = apply(wl, by_row, by=by)
+        for line in report:
+            print(line)
+        if new == wl:
+            print("Nothing to write: every recorded meeting is already in its rows." if not pending else
+                  "Nothing written; the rows above are left for their holders.")
+            return 0
+        if dry:
+            print("(dry run: nothing written)")
+            return 0
+        c.backup(c.REAL_WORKLIST)
+        c.write(c.REAL_WORKLIST, new)
+    print("Written. The Stop hook syncs GitHub; the judgement parts (statuses, Waiting on lines, the page's comments, "
+          "staged files, docs) are the session's.")
+    return 0
+
+
+# ---------------------------------------------------------------- self-test
+
+TEST_PAGE = """
+<!-- <section class="meeting" id="m-0000" data-date="2000-01-01"> a header comment, never a meeting -->
+<section class="meeting" id="m-1201" data-date="2026-12-01" data-minutes="30">
+<h2>Tuesday 1 December &middot; 30 minutes</h2>
+<article class="item" data-item="1" data-phase="during" data-who="daren" data-min="10" data-asks="guid:Application (client) ID">
+  <p><strong>Entra registration.</strong> text</p><p class="holds">Holds up <b>VLC-1</b>.</p></article>
+<article class="item" data-item="2" data-phase="during" data-who="daren" data-min="2" data-asks="host:Host name">
+  <p><strong>Front end.</strong> text</p><p class="holds">Holds up <b>VLC-1</b>, and <b>UI-2</b>: deploys.</p></article>
+<article class="item" data-item="5" data-phase="during" data-who="daren" data-min="2">
+  <p><strong>Delete a secret.</strong></p></article>
+</section>
+<section class="meeting" id="m-1203" data-date="2026-12-03" data-minutes="60">
+<h2>Thursday 3 December &middot; 60 minutes</h2>
+<article class="item" data-item="E2" data-phase="before" data-who="edward" data-row="VLC-1" data-waits="1">
+  <p><b>VLC-1</b> Fill in what Tuesday&rsquo;s answers give: the client ID.</p></article>
+<article class="item" data-item="6" data-phase="during" data-who="daren" data-min="10">
+  <p><strong>Postgres.</strong></p><p class="holds">Holds up <b>VLC-3</b> and <b>VLC-9</b>.</p></article>
+</section>
+"""
+
+TEST_WORKLIST = """## Index
+### VLC-1 — one
+
+**Status:** ⏸ blocked &nbsp;&middot;&nbsp; **Need from you:** —
+
+**Waiting on:** Daren
+
+Body of VLC-1.
+
+### UI-2 — two
+
+**Status:** ⏸ blocked
+
+Body of UI-2.
+
+### VLC-3 — three
+
+**Held by:** Other session [abc123] · C:/x · 2026-12-02T10:00Z
+
+**Status:** ◐
+
+**Waiting on:** item 6
+"""
+
+
+def _rec(done, done_in, at, answers=None, state=None, lines=None):
+    return {"done": done, "done_in": done_in, "updated_at": at, "answers": answers or {},
+            "check_state": state, "check_lines": lines or []}
+
+
+def self_test():
+    fails = []
+
+    def ok(cond, what):
+        print(("PASS  " if cond else "FAIL  ") + what)
+        if not cond:
+            fails.append(what)
+
+    pm, pi = parse_page(TEST_PAGE)
+    ok(list(pm) == ["m-1201", "m-1203"], "the commented-out section is not a meeting; two meetings parsed")
+    ok(pm["m-1201"]["label"] == "Tuesday 1 December", "the meeting label is the h2 before the middle dot")
+    it2 = next(i for i in pi if i["id"] == "2")
+    ok(it2["rows"] == ["VLC-1", "UI-2"], "a Holds up line naming two rows gives both")
+    ite2 = next(i for i in pi if i["id"] == "E2")
+    ok(ite2["title"] == "Fill in what Tuesday\u2019s answers give" and ite2["rows"] == ["VLC-1"],
+       "Edward's item: title from its first clause, row from data-row")
+    ok(asks("guid:Application (client) ID")[0][0] == "application-client-id", "ask keys are slugged as VALC does")
+
+    T1 = "2026-12-01T16:59:41.849480Z"
+    mrecs = {"m-1201": {"updated_at": T1, "held_at": T1, "notes": "Daren builds the front end later."}}
+    irecs = {"1": _rec(True, "m-1201", T1, {"application-client-id": "697fcf4a-b1c0-42ca-a2b4-14f7db4e1daa"}, "pass", ["ok"]),
+             "2": _rec(False, None, T1),
+             "5": _rec(True, "m-1201", T1)}
+    by_row = blocks(pm, pi, mrecs, irecs)
+    ok(set(by_row) == {"VLC-1", "UI-2"}, "item 5 names no row, so only VLC-1 and UI-2 get blocks")
+    ok(pending_of(TEST_WORKLIST, by_row) == [("UI-2", "m-1201"), ("VLC-1", "m-1201")], "check: both rows pending before a fold")
+
+    w1, rep1, _ = apply(TEST_WORKLIST, by_row, by="me")
+    v1 = w1.split("### UI-2")[0]
+    ok("- ☑ item 1, *Entra registration*: Application (client) ID `697fcf4a-b1c0-42ca-a2b4-14f7db4e1daa`" in v1,
+       "a done item shows its answer")
+    ok("- ☐ item 2, *Front end*: open, so VALC moves it to the next meeting" in v1, "an open item says it moves on")
+    ok('- Meeting note: "Daren builds the front end later."' in v1, "the meeting note is carried")
+    ok(v1.index("**Waiting on:** Daren") < v1.index("<!-- build-list-fold m-1201") < v1.index("Body of VLC-1."),
+       "the block sits under Waiting on, above the body")
+    u2 = w1.split("### UI-2")[1].split("### VLC-3")[0]
+    ok(u2.index("**Status:**") < u2.index("<!-- build-list-fold m-1201") and "item 1," not in u2,
+       "a row with no Waiting on gets it under Status, with only its own items")
+    ok(pending_of(w1, by_row) == [], "check: nothing pending after the fold")
+
+    w2, rep2, _ = apply(w1, by_row, by="me")
+    ok(w2 == w1 and rep2 == [], "a second run changes nothing")
+
+    w1crlf, _, _ = apply(TEST_WORKLIST.replace("\n", "\r\n"), by_row, by="me")
+    ok(w1crlf == w1.replace("\n", "\r\n"), "CRLF endings are kept")
+
+    T2 = "2026-12-01T18:00:00.000000Z"
+    mrecs2 = {"m-1201": dict(mrecs["m-1201"], updated_at=T2)}
+    irecs2 = dict(irecs, **{"2": _rec(True, "m-1201", T2, {"host-name": "fe.example"}, "warn", ["fe.example does not resolve yet."])})
+    w3, rep3, _ = apply(w1, blocks(pm, pi, mrecs2, irecs2), by="me")
+    v3 = w3.split("### UI-2")[0]
+    ok(v3.count("<!-- build-list-fold m-1201 ") == 1 and T2 in v3 and T1 not in v3,
+       "a later Update of the same meeting replaces its block in place")
+    ok("(its test warned: fe.example does not resolve yet.)" in v3, "a warning is shown beside a done item")
+
+    T3 = "2026-12-03T18:04:00.000000Z"
+    mrecs3 = dict(mrecs2, **{"m-1203": {"updated_at": T3, "held_at": T3, "notes": None}})
+    irecs3 = dict(irecs2, **{"E2": _rec(True, "m-1203", T3), "6": _rec(False, None, T3, state="fail", lines=["Postgres: refused."])})
+    br3 = blocks(pm, pi, mrecs3, irecs3)
+    w4, rep4, pend4 = apply(w3, br3, by="me")
+    v4 = w4.split("### UI-2")[0]
+    ok(v4.index("build-list-fold m-1203") < v4.index("build-list-fold m-1201"), "the newer meeting goes on top")
+    ok("- ☑ E2, *Fill in what Tuesday\u2019s answers give*" in v4, "Edward's item is listed under its data-row")
+    ok(any(r.startswith("VLC-3: held by Other session") for r in rep4) and ("VLC-3", "m-1203") in pend4,
+       "a row held by another session is left for its holder and stays pending")
+    ok(any(r.startswith("VLC-9: no section") for r in rep4), "a row with no section is reported, not pending")
+    ok("build-list-fold" not in w4.split("### VLC-3")[1], "nothing is written into the held row")
+    ok(pending_of(w4, br3) == [("VLC-3", "m-1203")], "check: only the held row is still pending")
+    w5, _, _ = apply(w3, br3, by="Other session [abc123]")
+    ok("its test failed, so it stays open: Postgres: refused." in w5.split("### VLC-3")[1],
+       "the holder itself may fold into its row; a failed test is shown")
+
+    broken = w4.replace("<!-- /build-list-fold m-1201 -->", "", 1)
+    w6, rep6, pend6 = apply(broken, blocks(pm, pi, mrecs, irecs), by="me")
+    ok(any("no closing marker" in r for r in rep6) and ("VLC-1", "m-1201") in pend6,
+       "a block missing its closing marker is left alone and reported")
+
+    # The write path, on a scratch file, through the claim tool's own atomic write.
+    d = tempfile.mkdtemp(prefix="bls-")
+    p = os.path.join(d, "WORKLIST.md")
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        f.write(TEST_WORKLIST)
+    with claim().Lock(p):
+        claim().write(p, apply(claim().read(p), by_row, by="me")[0])
+    ok(claim().read(p) == w1, "the scratch file holds exactly the folded text after the real write path")
+
+    print(f"\n{len(fails)} failed" if fails else "\nall passed")
+    return 1 if fails else 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--by", help="your session name, as ListAgents gives it; rows you hold are folded too")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    a = ap.parse_args(argv)
+    if a.self_test:
+        return self_test()
+    if a.check:
+        return check()
+    return run(a.by, a.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]) or 0)
