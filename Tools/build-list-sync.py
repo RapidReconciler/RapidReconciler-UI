@@ -194,7 +194,10 @@ def one_line(v):
     return v if len(v) <= ANSWER_CHARS else v[:ANSWER_CHARS - 3].rstrip() + "..."
 
 
-def item_line(it, rec, mid):
+def item_line(it, rec, mid, held=True):
+    """held: the meeting is recorded as held. An Update pressed before the meeting's date (BuildListService.record,
+    held_at null) moves nothing, so an open item of it is still that meeting's, not the next one's (HK-54's live
+    check, 2026-12-02: Thursday's Update the evening before wrote "moves it to the next meeting" into five rows)."""
     name = ("item " + it["id"]) if it["id"].isdigit() else it["id"]
     head = f"{name}, *{it['title']}*"
     given = []
@@ -210,7 +213,8 @@ def item_line(it, rec, mid):
         return line
     if rec["check_state"] == "fail":
         return "- ☐ " + head + ": its test failed, so it stays open: " + " ".join(problems)
-    return "- ☐ " + head + ": open, so VALC moves it to the next meeting" + ("; recorded so far: " + "; ".join(given) if given else "")
+    still = ": open, so VALC moves it to the next meeting" if held else ": open; the meeting is still to come"
+    return "- ☐ " + head + still + ("; recorded so far: " + "; ".join(given) if given else "")
 
 
 def meeting_items(mid, mrec, page_items, recs):
@@ -234,6 +238,9 @@ def blocks(page_meetings, page_items, mrecs, irecs):
             continue
         label = page_meetings.get(mid, {}).get("label", mid)
         rec_at = (mrec["updated_at"] or "")[:16].replace("T", " ") + "Z"
+        held = bool(mrec.get("held_at"))
+        if not held:
+            rec_at += ", before the meeting (not held yet)"
         rows = []
         for it, _ in covered:
             for r in it["rows"]:
@@ -242,7 +249,7 @@ def blocks(page_meetings, page_items, mrecs, irecs):
         for row in rows:
             lines = [f"<!-- build-list-fold {mid} {mrec['updated_at']} -->",
                      f"**Build List meeting {label} ({mid}), recorded {rec_at}** (folded in by `Tools/build-list-sync.py`):"]
-            lines += [item_line(it, r, mid) for it, r in covered if row in it["rows"]]
+            lines += [item_line(it, r, mid, held) for it, r in covered if row in it["rows"]]
             if mrec.get("notes"):
                 lines.append(f'- Meeting note: "{one_line(mrec["notes"])[:NOTE_CHARS]}"')
             lines.append(f"<!-- /build-list-fold {mid} -->")
@@ -503,6 +510,17 @@ def self_test():
     w5, _, _ = apply(w3, br3, by="Other session [abc123]")
     ok("its test failed, so it stays open: Postgres: refused." in w5.split("### VLC-3")[1],
        "the holder itself may fold into its row; a failed test is shown")
+
+    # HK-54's live check, 2026-12-02: an Update pressed the evening before the meeting (held_at null) moves nothing.
+    T0 = "2026-12-02T21:45:42.027819Z"
+    early = blocks(pm, pi, {"m-1203": {"updated_at": T0, "held_at": None, "notes": None}},
+                   dict(irecs, **{"E2": _rec(True, "m-1203", T0), "6": _rec(False, None, T0)}))
+    e1 = "\n".join(l for _, _, ls in early.get("VLC-1", []) for l in ls)
+    e3 = "\n".join(l for _, _, ls in early.get("VLC-3", []) for l in ls)
+    ok("- ☐ item 6, *Postgres*: open; the meeting is still to come" in e3 and "moves it to the next meeting" not in e3,
+       "an open item of a meeting not yet held stays that meeting's: " + e3)
+    ok("recorded 2026-12-02 21:45Z, before the meeting (not held yet)" in e3, "the head says the meeting is not held yet")
+    ok("- ☑ E2," in e1, "a done item of it is still shown done: " + e1)
 
     broken = w4.replace("<!-- /build-list-fold m-1201 -->", "", 1)
     w6, rep6, pend6 = apply(broken, blocks(pm, pi, mrecs, irecs), by="me")
