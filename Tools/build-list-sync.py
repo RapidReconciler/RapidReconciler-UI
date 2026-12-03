@@ -310,6 +310,10 @@ def apply(text_in, by_row, by=None):
             anchor = next((i for i in range(s, e) if lines[i].startswith("**Waiting on:**")), None)
             if anchor is None:
                 anchor = next((i for i in range(s, e) if lines[i].startswith("**Status:**")), s)
+            # The block goes after the anchor's whole paragraph, not its first line: a Waiting on line wrapped onto
+            # a second line was cut in two on 3 December (UI-271, VLC-345, VLC-306), the block between its halves.
+            while anchor + 1 < e and lines[anchor + 1].strip() and not lines[anchor + 1].startswith("<!-- build-list-fold "):
+                anchor += 1
             after = lines[anchor + 1] if anchor + 1 < len(lines) else ""
             lines[anchor + 1:anchor + 1] = [""] + block + ([""] if after.strip() else [])
             report.append(f"{row}: {mid} written")
@@ -481,6 +485,13 @@ def self_test():
 
     w2, rep2, _ = apply(w1, by_row, by="me")
     ok(w2 == w1 and rep2 == [], "a second run changes nothing")
+
+    wrapped = ("### VLC-4 — four\n\n**Status:** ⏸ blocked\n\n**Waiting on:** Daren, Build List **Postgres** and a VALC\n"
+               "rebuild from main, for the live check.\n\nBody of VLC-4.\n")
+    ww, _, _ = apply(wrapped, {"VLC-4": by_row["VLC-1"]}, by="me")
+    ok("and a VALC\nrebuild from main, for the live check.\n\n<!-- build-list-fold m-1201" in ww
+       and ww.index("<!-- /build-list-fold m-1201") < ww.index("Body of VLC-4."),
+       "a Waiting on wrapped onto two lines stays whole; the block goes after its paragraph")
 
     w1crlf, _, _ = apply(TEST_WORKLIST.replace("\n", "\r\n"), by_row, by="me")
     ok(w1crlf == w1.replace("\n", "\r\n"), "CRLF endings are kept")
