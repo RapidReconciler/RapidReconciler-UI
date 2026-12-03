@@ -278,8 +278,39 @@ def holder(lines, s, e):
     return None
 
 
-def apply(text_in, by_row, by=None):
-    """(new text, report lines, pending [(row, meeting)]). Pending = a block that should differ and was not written."""
+FOLD_OPEN = re.compile(r"^<!-- build-list-fold (?P<mid>m-\d{4}) (?P<stamp>\S+) -->$")
+
+
+def stale(lines, by_row, mrecs):
+    """[(row, meeting, start, end)], bottom-up: a block from an Update its meeting has since superseded, where the
+    meeting's latest Update no longer covers the row, so nothing will ever replace it. VALC keeps one record per item,
+    so an item recorded again in the next meeting before a fold drops out of the earlier meeting's coverage (HK-54,
+    3 December: the 18:40 m-1208 Update took item 60, and VLC-345 kept the 16:50 m-1203 block saying Thursday's
+    meeting was still to come, after it was held)."""
+    covered = {(row, mid) for row, entries in by_row.items() for mid, _, _ in entries}
+    out, row = [], None
+    for i, l in enumerate(lines):
+        if l.startswith("## "):
+            row = None
+        elif l.startswith("### "):
+            row = l[4:].split(" ", 1)[0]
+        m = FOLD_OPEN.match(l)
+        if not (m and row):
+            continue
+        mid, stamp = m.group("mid"), m.group("stamp")
+        rec = mrecs.get(mid)
+        if not rec or stamp == rec.get("updated_at") or (row, mid) in covered:
+            continue
+        end = next((j for j in range(i, len(lines)) if lines[j] == f"<!-- /build-list-fold {mid} -->"
+                    or lines[j].startswith("### ") and j > i), None)
+        if end is not None and lines[end] == f"<!-- /build-list-fold {mid} -->":
+            out.append((row, mid, i, end))
+    return out[::-1]
+
+
+def apply(text_in, by_row, by=None, mrecs=None):
+    """(new text, report lines, pending [(row, meeting)]). Pending = a block that should differ and was not written.
+    With mrecs, a superseded block nothing replaces (see stale) is removed."""
     crlf = "\r\n" in text_in
     lines = text_in.replace("\r\n", "\n").split("\n")
     report, pending = [], []
@@ -310,18 +341,35 @@ def apply(text_in, by_row, by=None):
             anchor = next((i for i in range(s, e) if lines[i].startswith("**Waiting on:**")), None)
             if anchor is None:
                 anchor = next((i for i in range(s, e) if lines[i].startswith("**Status:**")), s)
+            # The block goes after the anchor's whole paragraph, not its first line: a Waiting on line wrapped onto
+            # a second line was cut in two on 3 December (UI-271, VLC-345, VLC-306), the block between its halves.
+            while anchor + 1 < e and lines[anchor + 1].strip() and not lines[anchor + 1].startswith("<!-- build-list-fold "):
+                anchor += 1
             after = lines[anchor + 1] if anchor + 1 < len(lines) else ""
             lines[anchor + 1:anchor + 1] = [""] + block + ([""] if after.strip() else [])
             report.append(f"{row}: {mid} written")
+    for row, mid, start, end in stale(lines, by_row, mrecs or {}):
+        s, e = section(lines, row) or (start, end + 1)
+        who = holder(lines, s, e)
+        if who and who != by:
+            report.append(f"{row}: held by {who}; its superseded {mid} block left for the holder")
+            pending.append((row, mid))
+            continue
+        if start > 0 and not lines[start - 1].strip():
+            start -= 1   # the blank line written above the block goes with it
+        del lines[start:end + 1]
+        report.append(f"{row}: {mid} block removed (that meeting's latest Update no longer covers this row; "
+                      "its items were recorded since in another meeting)")
     out = "\n".join(lines)
     return (out.replace("\n", "\r\n") if crlf else out), report, pending
 
 
-def pending_of(text_in, by_row):
-    """[(row, meeting)] whose current marker line is not in the row's section, held rows included.
+def pending_of(text_in, by_row, mrecs=None):
+    """[(row, meeting)] whose current marker line is not in the row's section, or that still carry a superseded
+    block nothing replaces (see stale), held rows included.
     Rows with no section are not pending: there is nowhere to fold them."""
-    todo = set()
     lines = text_in.replace("\r\n", "\n").split("\n")
+    todo = {(row, mid) for row, mid, _, _ in stale(lines, by_row, mrecs or {})}
     for row, entries in by_row.items():
         sec = section(lines, row)
         if sec is None:
@@ -349,7 +397,7 @@ def check():
     except Exception as e:
         print(f"Build List fold-in: could not read the records ({type(e).__name__}: {str(e)[:160]}), so it was not checked.")
         return 0
-    todo = pending_of(wl, by_row)
+    todo = pending_of(wl, by_row, mrecs)
     if not mrecs:
         print("Build List fold-in: no meeting recorded yet.")
     elif not todo:
@@ -370,7 +418,7 @@ def run(by, dry):
     c = claim()
     with c.Lock(c.REAL_WORKLIST):
         wl = c.read(c.REAL_WORKLIST)
-        new, report, pending = apply(wl, by_row, by=by)
+        new, report, pending = apply(wl, by_row, by=by, mrecs=mrecs)
         for line in report:
             print(line)
         if new == wl:
@@ -482,6 +530,13 @@ def self_test():
     w2, rep2, _ = apply(w1, by_row, by="me")
     ok(w2 == w1 and rep2 == [], "a second run changes nothing")
 
+    wrapped = ("### VLC-4 — four\n\n**Status:** ⏸ blocked\n\n**Waiting on:** Daren, Build List **Postgres** and a VALC\n"
+               "rebuild from main, for the live check.\n\nBody of VLC-4.\n")
+    ww, _, _ = apply(wrapped, {"VLC-4": by_row["VLC-1"]}, by="me")
+    ok("and a VALC\nrebuild from main, for the live check.\n\n<!-- build-list-fold m-1201" in ww
+       and ww.index("<!-- /build-list-fold m-1201") < ww.index("Body of VLC-4."),
+       "a Waiting on wrapped onto two lines stays whole; the block goes after its paragraph")
+
     w1crlf, _, _ = apply(TEST_WORKLIST.replace("\n", "\r\n"), by_row, by="me")
     ok(w1crlf == w1.replace("\n", "\r\n"), "CRLF endings are kept")
 
@@ -521,6 +576,26 @@ def self_test():
        "an open item of a meeting not yet held stays that meeting's: " + e3)
     ok("recorded 2026-12-02 21:45Z, before the meeting (not held yet)" in e3, "the head says the meeting is not held yet")
     ok("- ☑ E2," in e1, "a done item of it is still shown done: " + e1)
+
+    # HK-54's live check, 3 December: an item recorded again in the next meeting before the fold drops out of the
+    # earlier meeting's coverage, and that meeting's old block in the row must not outlive it.
+    mS = {"m-1201": {"updated_at": T2, "held_at": T2, "notes": None}, "m-1203": {"updated_at": T3, "held_at": T3, "notes": None}}
+    iS = {"1": _rec(True, "m-1201", T2), "5": _rec(True, "m-1201", T2), "2": _rec(False, None, T3)}
+    bS = blocks(pm, pi, mS, iS)
+    ok(("UI-2", "m-1201") in pending_of(w1, bS, mS), "check: a superseded block nothing replaces is pending")
+    wS, repS, pendS = apply(w1, bS, by="me", mrecs=mS)
+    uS = wS.split("### UI-2")[1].split("### VLC-3")[0]
+    ok("build-list-fold m-1201" not in uS and "build-list-fold m-1203" in uS
+       and any(r.startswith("UI-2: m-1201 block removed") for r in repS),
+       "the superseded block goes; the item's newer meeting is folded in: " + uS)
+    ok("\n\n\n" not in uS, "removing a block leaves no double blank line")
+    vS = wS.split("### UI-2")[0]
+    ok(f"<!-- build-list-fold m-1201 {T2} -->" in vS, "a row the meeting still covers has its block replaced, not removed")
+    ok(pending_of(wS, bS, mS) == [] and apply(wS, bS, by="me", mrecs=mS)[0] == wS, "check is clean after, and a rerun changes nothing")
+    heldS = w1.replace("### UI-2 — two\n", "### UI-2 — two\n\n**Held by:** Other session [abc123] · C:/x · 2026-12-03T10:00Z\n", 1)
+    wH, repH, pendH = apply(heldS, bS, by="me", mrecs=mS)
+    ok("build-list-fold m-1201" in wH.split("### UI-2")[1].split("### VLC-3")[0] and ("UI-2", "m-1201") in pendH,
+       "in a row another session holds, the superseded block is left for the holder and stays pending")
 
     broken = w4.replace("<!-- /build-list-fold m-1201 -->", "", 1)
     w6, rep6, pend6 = apply(broken, blocks(pm, pi, mrecs, irecs), by="me")
