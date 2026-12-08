@@ -156,6 +156,12 @@
     box-shadow: inset 0 1px 2px rgba(31,45,74,0.08), 0 1px 0 rgba(255,255,255,0.9);
     transition: box-shadow 0.15s, border-color 0.15s, background 0.15s;
   }
+  /* The account a set-password form is for: shown, not edited (VLC-336). */
+  .field input[readonly] {
+    background: var(--blue-pale, #eef3fb);
+    box-shadow: none;
+    cursor: default;
+  }
   .field input:focus {
     outline: none;
     border-color: var(--blue);
@@ -791,6 +797,14 @@
     <h1 class="card-title">Set a new password</h1>
     <p class="card-lede" id="js-change-lede">Your password has expired or needs to be reset. Choose a new one below.</p>
 
+    <!-- VLC-336: whose password this is. A reset link names no one on its own, and a browser that holds someone
+         else's saved sign-in offers it here. The field also gives the browser's password manager the account to save
+         the new password under (autocomplete="username"); without it, it offered to overwrite the last saved one. -->
+    <div class="field is-hidden" id="js-change-account-field">
+      <label for="js-change-username">Account</label>
+      <input type="email" id="js-change-username" name="username" autocomplete="username" readonly>
+    </div>
+
     <div class="rules" id="js-rules"></div>
 
     <div class="field">
@@ -982,7 +996,17 @@
       fetch(AUTH_BASE + '/api/v1/auth/reset-password/rules?resetKey=' + encodeURIComponent(resetKey),
             { headers: { 'Accept': 'application/json' } })
         .then(r => r.ok ? r.json() : null)
-        .then(body => { if (body) renderRules(!!body.complexPasswordRequired); })
+        .then(body => {
+          if (!body) return;
+          renderRules(!!body.complexPasswordRequired);
+          // VLC-336: name the account (VALC answers with it since VLC-336; an older VALC does not, and the
+          // screen stays as it was).
+          if (body.email) {
+            showChangeAccount(body.email);
+            if (lede) lede.textContent = 'Choose a new password for '
+              + (body.displayName ? body.displayName + ' (' + body.email + ')' : body.email) + '.';
+          }
+        })
         .catch(err => window.__rrDiag && window.__rrDiag.log(
           'reset rules lookup failed: ' + (err && err.name) + ': ' + (err && err.message)));
     }
@@ -1365,6 +1389,31 @@
     try { localStorage.setItem('rrv8.sessionStart', String(Date.now())); } catch (_) {}
   }
 
+  // VLC-336 (owner 2026-12-08: "Opening the app prompted me for a new password. After I entered it the log in was
+  // still mine."): a reset link sets ONE account's password, and the session stored in this browser may be someone
+  // else's (an operator opening the practice administrator's link). The reset-done page then resumed that session
+  // straight to Home. End it here, keeping rrv8.activeDb as sign-out does, and pre-fill the reset account's email
+  // (VALC returns it since VLC-336); an older VALC returns none, so the field is left empty rather than naming the
+  // previous person.
+  // VLC-336 (owner 2026-12-08, on the reset screen: "I can't tell who I am trying to sign in as."): show the account
+  // the new password is for, read-only, in the field the browser's password manager files it under.
+  function showChangeAccount(email) {
+    const field = document.getElementById('js-change-account-field');
+    const input = document.getElementById('js-change-username');
+    if (!field || !input || !email) return;
+    input.value = String(email);
+    field.classList.remove('is-hidden');
+  }
+
+  function endStoredSessionAfterReset(email) {
+    ['rrv8.token', 'rrv8.viewMode', 'rrv8.viewRole', 'rrv8.subview', 'rrv8.sessionStart', 'rrv8.lastActivity']
+      .forEach(function (k) { try { localStorage.removeItem(k); } catch (_) {} });
+    try {
+      if (email) localStorage.setItem('rrv8.lastEmail', String(email));
+      else localStorage.removeItem('rrv8.lastEmail');
+    } catch (_) {}
+  }
+
   function renderRules(complexRequired) {
     let items = [
       'At least 8 characters.',
@@ -1562,6 +1611,7 @@
         renderRules(!!body.complexPasswordRequired);
         clearErr(changeErrEl);
         newPwEl.value = ''; confirmPwEl.value = '';
+        showChangeAccount(username);
         show('change');
         setTimeout(() => newPwEl.focus(), 0);
         return;
@@ -1658,6 +1708,7 @@
             ? body.errors : (body.message || 'Could not reset your password.'));
           return;
         }
+        endStoredSessionAfterReset(body.email);
         window.location.href = 'login.html?reason=reset-done';
         return;
       }
