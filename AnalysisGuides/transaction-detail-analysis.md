@@ -747,7 +747,27 @@ A transaction variance reconciles **one document**: the F4111 (item ledger / car
 
 ## Section 4: How RapidReconciler Matches Transactions
 
-RapidReconciler matches F4111 and F0911 records using the following fields:
+**RapidReconciler checks the batch first.** Before it looks at any document, it nets
+every posted batch (batch &gt; 0, manual entries excluded) by **company, account, fiscal
+period and document type**, cardex against GL. A batch group that ties is marked
+balanced (`BatchStatus = 1`) and drops out: none of its documents reaches the
+transaction variance, however the individual documents inside it pair up. Only the
+groups that do not tie go on to the document-level match below.
+
+- **V7** marks a group balanced when it nets within $0.01.
+- **V8** marks it balanced when it nets within the company's materiality threshold
+  (`RCompanies.Threshold`).
+- **Both** reopen a balanced group (`BatchStatus = 0`) when a later refresh moves its
+  net past the threshold, or when JD Edwards deletes the batch's GL rows, and then
+  match it again by document.
+
+Both steps live in `usp6_007_merge_cx_gl` (the "net gl batches" and "check unbalanced
+batches" steps); `v6_008_reconcile` reads only the open rows. **Read the batch before the
+document:** a document that looks unmatched on its own can sit inside a batch that nets
+to zero, in which case it is not a variance at all, and a variance row always means its
+whole batch group (company, account, period, document type) failed to tie.
+
+Within an unbalanced batch group, RapidReconciler matches F4111 and F0911 records using the following fields:
 
 - Company number
 - Account number
