@@ -17,6 +17,8 @@ happened again closing VLC-86 and VLC-119 on 2026-10-03.
    anything else is what labels its GitHub issue needs-owner. See `need_errors`.
 4. (VLC-211, 2026-10-26) Each in-progress or blocked row has one short '**Waiting on:**' line in its
    section, which VALC shows as the status pill's hover. See `waiting_errors`.
+5. (HK-56, 2026-12-09) A section's '**Status:**' line, where it has one, starts with the same symbol as
+   its index cell. See `status_errors`.
 
 `fix(text, row_id)` is what worklist-close.py applies; `errors(text)` is what the hook reports.
 """
@@ -118,9 +120,37 @@ def waiting_errors(text):
     return out
 
 
+STATUS_IN_SECTION = re.compile(r"(?m)^\*\*Status:\*\*[ \t]*(\S)")
+
+
+def status_errors(text):
+    """HK-56. worklist-to-issues.py labels a row's issue from its INDEX cell, so VALC's Development page and the
+    Developer Assistant's plan read the index, while a session reads the section. On 2026-12-09 VLC-368's section
+    said ⏸ (merged as Valc #1074, waiting on Build List item 63) and its index still said ☐ "Claude's turn", so the
+    plan offered a finished row as Claude work. VLC-293 disagreed the other way (index ⏸, section ◐).
+
+    The first '**Status:**' line of a section is its current status; later ones are history. A section with no
+    Status line is not reported: nothing reads it, so it cannot disagree (7 of 25 live rows had none that day)."""
+    m = issues_module()
+    rows, sections = m.parse(text)
+    out = []
+    for r in rows:
+        sec = sections.get(r["id"])
+        s = STATUS_IN_SECTION.search(sec[1]) if sec else None
+        if not s:
+            continue
+        index = r["status"].strip()[:1]
+        if s.group(1) != index:
+            out.append("%s's index says %s but its section's Status line says %s: the issue, VALC and the Developer "
+                       "Assistant read the index, a session reads the section. Change it in both places"
+                       % (r["id"], index, s.group(1)))
+    return out
+
+
 def errors(text):
     """Every bookkeeping problem in WORKLIST.md's text. An empty list is the only green."""
-    return chunk_errors(text) + group_count_errors(text) + need_errors(text) + waiting_errors(text)
+    return (chunk_errors(text) + group_count_errors(text) + need_errors(text) + waiting_errors(text)
+            + status_errors(text))
 
 
 def drop_from_chunks(lines, row_id):
