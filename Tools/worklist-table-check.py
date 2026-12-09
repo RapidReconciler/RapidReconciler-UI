@@ -582,6 +582,29 @@ def self_test():
         assert "BOOKKEEPING" in out and "HK-31 is in progress but its section has no '**Waiting on:**' line" in out, out
         out = run(busy.replace("### HK-31 — next\n", "### HK-31 — next\n\n**Waiting on:** the owner's live check\n"), "waiting-ok")
         assert "BOOKKEEPING" not in out, "an in-progress row with a Waiting-on line is clean:\n" + out
+        # HK-56: a section's Status line that disagrees with its index cell is named; one that agrees is not, and the
+        # clean control above already has sections with no Status line at all.
+        head = "### HK-31 — next\n"
+        assert head in SELF_TEST_FIXTURE, "the HK-31 section moved; the status cases would test the clean file"
+        drift = SELF_TEST_FIXTURE.replace(head, head + "\n**Status:** ⏸ blocked &nbsp;&middot;&nbsp; **Need from you:** —\n")
+        out = run(drift, "status")
+        # the hook prints JSON, so the two symbols arrive escaped: index ☐ (u2610), section ⏸ (u23f8)
+        assert "BOOKKEEPING" in out and "HK-31's index says \\u2610 but its section's Status line says \\u23f8" in out, out
+        out = run(drift.replace("**Status:** ⏸", "**Status:** ☐"), "status-ok")
+        assert "BOOKKEEPING" not in out, "a Status line that agrees with the index is clean:\n" + out
+        later = drift.replace("**Status:** ⏸ blocked", "**Status:** ☐ not started\n\n**Status:** ⏸ was blocked once")
+        out = run(later, "status-history")
+        assert "BOOKKEEPING" not in out, "only the FIRST Status line is the current one; a later one is history:\n" + out
+        # its own mutation arm: with status_errors off the same drift goes unreported, so the report above came from
+        # this check and not from another one that happened to fire on the edited fixture
+        import worklist_bookkeeping
+        saved_status = worklist_bookkeeping.status_errors
+        worklist_bookkeeping.status_errors = lambda text: []
+        try:
+            out = run(drift, "status-mutated")
+        finally:
+            worklist_bookkeeping.status_errors = saved_status
+        assert "BOOKKEEPING" not in out, "mutation arm: status_errors is off and the drift was still reported:\n" + out
         # mutation arm: with the check switched off the same broken file goes unreported,
         # so the reports above came from this check and from nothing else in the hook
         bookkeeping_errors = lambda path: []
@@ -590,8 +613,9 @@ def self_test():
     finally:
         STATE, bookkeeping_errors, sys.stdin = saved_state, saved_check, saved_stdin
         shutil.rmtree(tmp, ignore_errors=True)
-    print("self-test OK (clean control quiet; stale chunk, stale group count and a non-dash Need cell reported "
-          "through main(), a 'Yours:' cell not; mutation arm: silent with the check off)")
+    print("self-test OK (clean control quiet; stale chunk, stale group count, a non-dash Need cell and a section "
+          "Status line disagreeing with its index reported through main(), a 'Yours:' cell, an agreeing Status line "
+          "and a later history Status line not; mutation arms: silent with the check off, and with status_errors off)")
 
 
 if __name__ == "__main__":
