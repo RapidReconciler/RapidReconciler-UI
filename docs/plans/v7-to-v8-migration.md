@@ -5,6 +5,10 @@ VALC switch and the schema-drift check are written; the end-to-end practice
 upgrade on Dev and the three risk measurements are in *Measured* below as they
 land. Open items are listed at the end.
 
+**2026-12-09 (owner).** The V7 and V8 agents run on the same application
+server from the V8 install until the customer retires V7. See *V7 and V8
+on one server*, below.
+
 **2026-11-28 and 2026-12-05 (owner, VLC-336).** No separate page: a New or
 Upgrade switch on the Onboarding page. Everything V7 and V8 share is copied,
 not only the seven tables this plan first named; the three reconciliation
@@ -32,6 +36,43 @@ on that: its source and target are separate connections. The `_V8` suffix keeps 
 distinct from the customer's V7 `RapidReconciler_Prod` and still matches
 VALC's `RapidReconciler_` discovery prefix, so no VALC change is needed for
 discovery. See `project_v8_db_naming_convention`.
+
+## V7 and V8 on one server (requirement, owner 2026-12-09)
+
+The V7 and V8 agents run on the customer's application server at the same
+time, from the moment the V8 installer runs until the customer retires V7.
+The customer decides when that is, and nothing in the upgrade decides it for
+them.
+
+- **The upgrade never stops, changes or removes V7.** Onboarding steps 1 to
+  9 install the V8 agent beside V7's (its own folder, Windows service,
+  installer and Java runtime). V7's agent, its Services and its nightly
+  refresh keep running against the V7 database throughout.
+- **The copy reads a live V7.** Each copy re-reads V7's connection when it
+  starts (item 3 of *How it runs in VALC*), and the V7 refresh precheck holds
+  the copy while V7's own refresh runs or is due, so the two never load at
+  once.
+- **After the handoff V7 stays.** The V8 database is the customer's working
+  system once the first B to C has run and the schedule is on, but V7's
+  agent and database are left exactly as they were until the customer
+  retires them with V7's own uninstaller.
+- **What keeps the two apart is already built.** V8's Services ports are
+  checked free before each start and moved by VALC if V7 holds one
+  (VLC-112); VALC refuses to touch a SQL Agent job it did not create, so V7's
+  `RapidReconciler_Prod` job is safe (VLC-179); the V8 database is named
+  `_V8`, so it never shares a name with V7's.
+- **The server carries both.** Memory, CPU and disk for two agents and two
+  sets of Services until V7 goes. The customer's firewall keeps V7's
+  outbound rule and adds V8's JMS port (`GSIRRSales/rr-installation-prep.html`).
+
+Measured on the GSI dev server: both agents ran together from 2026-11-11 to
+2026-12-08, V7 serving `rrv7-al` on port 36335 and V8 four databases, and
+the practice upgrade read `rrv7-al` while V7 served it (*Measured* item 4:
+copy execution 20834 ran 17:12 to 17:42 and the first B to C from 21:10 on
+2026-12-07, server time, and V7's heartbeats in both windows report its
+Services up on 36335). The full side-by-side table (folders, services, ports,
+jobs, SSIS, what retiring V7 removes) is in the Agent Documentation, section
+5b (`GSIRRTech/v359-vs-new-agent.html#section-5b`).
 
 ## Governing constraint
 
@@ -192,6 +233,11 @@ reconciles that perpetual position against the nightly-fresh F0902. This is
 RapidReconciler's normal job, perpetual against GL, now running on carried
 numbers plus new activity.
 
+V7 does not stop at cutover. Its agent, Services, refresh job and database
+keep running on the same server until the customer retires V7 (see *V7 and
+V8 on one server*). Nothing in V8 or VALC stops or changes V7's agent, job or
+database; the upgrade only reads the V7 database.
+
 ## How it runs in VALC (built 2026-12-05)
 
 An upgrade is an onboarding. The **Install** switch on the Onboarding page
@@ -348,6 +394,8 @@ migration is that flow with migration-specific steps added.
 5. Cutover. Register and start the V8 Services jar, activate it, flip the
    client's ui_version from v7 to v8 to open the V8 areas, and leave V7
    read-only as a fallback until parity is accepted, then retire it.
+   (2026-12-09: V7 is not made read-only; it keeps running unchanged beside
+   V8 until the customer retires it. See *V7 and V8 on one server*.)
 
 Run it like the load board (`project_load_board_authoritative_state`): one
 server-computed state per step, idempotent, resumable, recorded on the

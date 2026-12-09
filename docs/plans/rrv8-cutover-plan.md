@@ -73,8 +73,11 @@ GSI's in-house operators.
 > the customer's application server in its own folder
 > (`C:\Program Files\Rapid Reconciler V8`), as its own Windows service
 > (`rr-v8-agent`, &ldquo;Rapid Reconciler 8 Agent&rdquo;), on a bundled
-> Java 21 runtime. V7 installs keep their broker unchanged, and a V7
-> customer testing V8 runs both side by side. Because a V8 install is a
+> Java 21 runtime. V7 installs keep their broker unchanged. A customer
+> moving from V7 to V8 runs both agents side by side on the same
+> application server, from the V8 install until the customer retires V7
+> (requirement, 2026-12-09); the V8 install and the move never stop or
+> change V7. Because a V8 install is a
 > new install on the customer's server, the no-action constraint below
 > holds for the server-side steps (VALC 2.0, Services pushes, the
 > V7&harr;V8 flag), not for putting the V8 agent on a box.
