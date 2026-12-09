@@ -350,8 +350,8 @@
         <table>
           <thead><tr><th>Connection</th><th>Type</th><th>Purpose</th></tr></thead>
           <tbody>
-            <tr><td><code>JDESource</code></td><td>OLE DB (SQLNCLI11.1)</td><td>Read-only access to the customer's JDE production database. Configured at install time.</td></tr>
-            <tr><td><code>RRLocal</code></td><td>OLE DB (SQLNCLI11.1)</td><td>Read/write access to the RR-local <code>RapidReconciler_Prod</code> database (the default name created by Script 1 of the install zip). Configured at install time with <code>rruser</code> credentials.</td></tr>
+            <tr><td><code>JDESource</code></td><td>OLE DB (ships as SQLNCLI11.1; MSOLEDBSQL on SQL Server 2022+)</td><td>Read-only access to the customer's JDE production database. Configured at install time.</td></tr>
+            <tr><td><code>RRLocal</code></td><td>OLE DB (ships as SQLNCLI11.1; MSOLEDBSQL on SQL Server 2022+)</td><td>Read/write access to the RR-local <code>RapidReconciler_Prod</code> database (the default name created by Script 1 of the install zip). Configured at install time with <code>rruser</code> credentials.</td></tr>
             <tr><td><code>Cache - Objects</code></td><td>SSIS Cache</td><td>In-memory cache populated from F0901 GMOBJ values during the General Ledger run. Drives the lookup that filters F0902 and F0911 to inventory-relevant accounts.</td></tr>
             <tr><td><code>Cache - Short Items</code></td><td>SSIS Cache</td><td>In-memory cache of distinct short item numbers from F4102 (Item Branch). Drives the Lookup Transform in the F4101 copy task that filters Item Master down to items actually present in some branch &mdash; performance optimization, not a functional gate.</td></tr>
           </tbody>
@@ -573,7 +573,7 @@
         <table>
           <thead><tr><th>Property</th><th>Value</th></tr></thead>
           <tbody>
-            <tr><td>Provider</td><td><code>SQLNCLI11.1</code> (SQL Server Native Client 11)</td></tr>
+            <tr><td>Provider</td><td>Ships as <code>SQLNCLI11.1</code> (SQL Server Native Client 11). Change it to <code>MSOLEDBSQL.1</code> on SQL Server 2022 and later; see the provider note below.</td></tr>
             <tr><td>Connection retention</td><td><code>True</code> &mdash; keeps the connection open across tasks within a run</td></tr>
             <tr><td>Object name in package</td><td><code>JDESource</code></td></tr>
             <tr><td>refId</td><td><code>Package.ConnectionManagers[JDESource]</code></td></tr>
@@ -597,7 +597,7 @@
         <table>
           <thead><tr><th>Property</th><th>Value</th></tr></thead>
           <tbody>
-            <tr><td>Provider</td><td><code>SQLNCLI11.1</code> (SQL Server Native Client 11)</td></tr>
+            <tr><td>Provider</td><td>Ships as <code>SQLNCLI11.1</code> (SQL Server Native Client 11). Change it to <code>MSOLEDBSQL.1</code> on SQL Server 2022 and later; see the provider note below.</td></tr>
             <tr><td>Connection retention</td><td><code>True</code></td></tr>
             <tr><td>Object name in package</td><td><code>RRLocal</code></td></tr>
             <tr><td>refId</td><td><code>Package.ConnectionManagers[RRLocal]</code></td></tr>
@@ -609,7 +609,9 @@
           <div class="callout-icon">i</div>
           <div class="callout-body">
             <div class="callout-label">Provider note</div>
-            <p>Both OLE DB connections use the SQL Server Native Client 11 (<code>SQLNCLI11.1</code>) provider. This is the standard SQL Server driver for SSIS in SSDT/VS 2017+, not the JDE-specific OLE DB provider that the <a href="install-scenarios/scenario-ssis-driver-mismatch.html">SSIS driver mismatch scenario</a> warns about. The JDE-specific provider applies only when the customer's JDE source is on Oracle or AS400 &mdash; if the JDE source is on SQL Server (as it is for many JDE-on-SQL customers), <code>SQLNCLI11.1</code> handles both connections.</p>
+            <p>The package as shipped sets both OLE DB connections to SQL Server Native Client 11 (<code>SQLNCLI11.1</code>). <strong>SQL Server 2022 and later do not install Native Client, and Microsoft no longer supports it.</strong> On those servers, change <code>Provider=SQLNCLI11.1</code> to <code>Provider=MSOLEDBSQL.1</code> (Microsoft OLE DB Driver for SQL Server) in both connection strings. You can do that in the package before deploying, or in SSMS under the SSISDB project&rsquo;s <strong>Configure &rarr; Connection Managers</strong>. A provider that is not installed is an unregistered COM class (<code>0x80040154</code>, &ldquo;Class not registered&rdquo;). On 2026-12-09 a customer moved this package from SQL Server 2019 to 2025 with <code>SQLNCLI11.1</code> still set. Their SQL Agent job failed in under a second, and its history showed <code>Failed to execute IS server package because of error 0x80040154</code>. That job step also ran with the 32-bit runtime, which SQL Server 2025 deprecates, so clear that option as well. The V8 package (<code>RapidReconciler-SSIS/RapidReconciler_Prod.dtsx</code>) already uses <code>MSOLEDBSQL.1</code> on both connections.</p>
+            <p>Version 19 of the driver encrypts by default, so the JDE SQL Server&rsquo;s certificate has to be trusted on the SSIS server.</p>
+            <p>This SQL Server driver is separate from the JDE-specific OLE DB provider that the <a href="install-scenarios/scenario-ssis-driver-mismatch.html">SSIS driver mismatch scenario</a> warns about. The JDE-specific provider applies only when the customer's JDE source is on Oracle or AS400. When the JDE source is on SQL Server, <code>MSOLEDBSQL</code> handles both connections.</p>
           </div>
         </div>
 
