@@ -56,6 +56,7 @@ function band(source, co, routes) {
     activeDb: () => ({ n: 'RapidReconciler_Prod_V8' }),
     aiOrViewBtn: (href) => '<a class="alh-act ai" data-stub-view href="' + href + '">AI</a>',
     _ccyAmt: (ccy, v) => '$' + v,
+    _bandHelpHtml: (kind) => '<button class="band-help is-icon" data-help-src="#hb-' + kind + '"></button>',   // UI-273: the band's ?
     console: console
   };
   sandbox.globalThis = sandbox;
@@ -80,7 +81,8 @@ function suite(source, label) {
 
 const total = suite(SOURCE, '\nshipped source');
 
-const FROM = "      + open\n      + '</div>'";
+// UI-273 put the band's ? Help between the actions and the close, so the arm anchors on all three lines.
+const FROM = "      + open\n      + _bandHelpHtml('model')   // UI-273: every band's Help\n      + '</div>'";
 if (occurrences(SOURCE, FROM) !== 1) { console.log('HARNESS BROKEN: mutant anchor not found once'); process.exit(1); }
 const n = suite(SOURCE.replace(FROM, "      + open\n      + '<a class=\"alh-act ghost\" href=\"accounting-dmaais.html?tab=model\">DMAAIs</a>'\n      + '</div>'"),
   '\nmutation control: the link put back on the band with routings');

@@ -11,6 +11,10 @@
         Administrator home's bands, owner 2026-11-25, like VALC's band
         Help links). It opens the panel at that band's section; clicking
         it again closes it. While its section is open it reads "Hide help".
+        UI-273 (2026-12-09): every analyst and accountant band on Home has
+        one too, and those bands are painted AFTER load, so band buttons are
+        wired by delegation and found live, never from a list taken at init.
+        An icon-only one (.is-icon) has no label span and just turns on.
 
    - data-help-src   : doc URL, may include a #topic hash.
    - data-help-title : panel title bar text.
@@ -121,7 +125,9 @@
 
   function init() {
     var pills = document.querySelectorAll('.help-pill[data-help-src]');
+    // UI-273: the band buttons are read live (bandPillsNow), because a page may paint them later.
     var bandPills = document.querySelectorAll('.band-help[data-help-src]');
+    function bandPillsNow() { return document.querySelectorAll('.band-help[data-help-src]'); }
     var bodySrc = document.body.getAttribute('data-help-src');
     // A page may declare the GLOSSARY alone, with no doc. The analyst work pages
     // (Home, Transaction Variance, Cardex Variance) have no help doc of their own
@@ -168,11 +174,12 @@
     // The band pill whose section the panel shows, or null. Any other way of opening or closing the panel clears it.
     var activeBand = null;
     function paintBandPills() {
-      for (var i = 0; i < bandPills.length; i++) {
-        var on = isOpen() && bandPills[i] === activeBand;
-        bandPills[i].classList.toggle('is-on', on);
-        bandPills[i].setAttribute('aria-expanded', on ? 'true' : 'false');
-        var label = bandPills[i].querySelector('span');
+      var bp = bandPillsNow();
+      for (var i = 0; i < bp.length; i++) {
+        var on = isOpen() && bp[i] === activeBand;
+        bp[i].classList.toggle('is-on', on);
+        bp[i].setAttribute('aria-expanded', on ? 'true' : 'false');
+        var label = bp[i].querySelector('span');
         if (label) label.textContent = on ? 'Hide help' : 'Help';
       }
     }
@@ -283,16 +290,17 @@
         });
       })(pills[i]);
     }
-    // Band pills toggle their own section. stopPropagation: the pill sits in a band head that folds on click.
-    for (var j = 0; j < bandPills.length; j++) {
-      (function (p) {
-        p.addEventListener('click', function (e) {
-          e.stopPropagation();
-          if (isOpen() && activeBand === p) { close(); return; }
-          openSrc(p.getAttribute('data-help-src'), p.getAttribute('data-help-title'), p);
-        });
-      })(bandPills[j]);
-    }
+    // Band pills toggle their own section. Delegated, in the CAPTURE phase, so a band painted after
+    // load works and the click never reaches the band head it sits in (a head that folds, a card
+    // chevron, a face button): stopPropagation here stops it before any of those see it.
+    document.addEventListener('click', function (e) {
+      var p = e.target && e.target.closest ? e.target.closest('.band-help[data-help-src]') : null;
+      if (!p) return;
+      e.stopPropagation();
+      e.preventDefault();
+      if (isOpen() && activeBand === p) { close(); return; }
+      openSrc(p.getAttribute('data-help-src'), p.getAttribute('data-help-title'), p);
+    }, true);
     // Both a doc AND a glossary: one head toggle rather than a second trigger in
     // the page chrome. The panel is already the place the reader is looking.
     if (bodySrc && wantsGloss) {
