@@ -143,9 +143,11 @@ function runCases(sidebarSrc, homeHtml) {
   // T4 used to assert the literal words "bottom right". That checked the author's guess, not the page: the bar is a
   // full-width row packed from the left and the "?" carries no `order`, so it renders bottom LEFT (owner's
   // screenshots, 2026-10-29). Now the side is derived from home.html's own stylesheet and step 5 must name it.
-  const step5 = (homeHtml.match(/\{ tab: 'rec', title: 'Mark it complete'[\s\S]*?\] \},/) || [''])[0];
+  // UI-273: step 5's text is now the company card's guide (BAND_GUIDE 'acct-co'), shown on the Overview rail and by
+  // the card's own ? Help.
+  const step5 = (homeHtml.match(/'acct-co': \{ title: 'Company'[\s\S]*?\] \},/) || [''])[0];
   const side = helpSide(homeHtml);
-  check('T4 walkthrough step 5 names the side the ? renders on (' + side + ')',
+  check('T4 the company card guide names the side the ? renders on (' + side + ')',
     new RegExp('the <b>\\?</b> at the bottom ' + side).test(step5) && !/top (right|left)/.test(step5), true);
   return reds.slice();
 }

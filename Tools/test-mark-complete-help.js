@@ -18,7 +18,8 @@
  *   H5  the accountant's question prompt in home.html is handed ACCT_TERMS
  *   H6  the entry says what the code does: Journal Entry Complete (Adjusting Entry) marks the company Corrected by
  *       itself, and the Balancing Entry dialog has no such button
- *   H7  Walkthrough step 5 points at the help, and says an Adjusting Entry already marked the card Corrected
+ *   H7  the company card's guide (the Overview rail's step and its ? Help, UI-273; it was Walkthrough step 5)
+ *       points at the help, and says an Adjusting Entry already marked the card Corrected
  *
  * TWO MUTATION CONTROLS: the panel's ACCT_TERMS read removed (must redden H2 only), and one outcome dropped from
  * the entry (must redden H1 only).
@@ -53,7 +54,9 @@ const GLOSS_FN = between(sidebar, '  function glossaryHtml(', '\n  function init
 const DISPO = between(home, '  var DISPO_REASONS = [', '  ];', 'DISPO_REASONS');
 const LABELS = [...DISPO.matchAll(/label: '([^']+)'/g)].map((m) => m[1].replace(/&mdash;/g, '\u2014'));
 if (LABELS.length !== 4) { console.log('HARNESS BROKEN: expected 4 DISPO_REASONS labels, read ' + LABELS.length); process.exit(1); }
-const STEP5 = between(home, "{ tab: 'rec', title: 'Mark it complete'", '] },', 'walkthrough step 5');
+// UI-273: the Walkthrough's "Mark it complete" step became the company card's guide on the Overview rail
+// (BAND_GUIDE 'acct-co'), which the card's ? Help and the rail's card for that step both show.
+const STEP5 = between(home, "'acct-co': { title: 'Company'", '] },', 'company card guide');
 const ACCT_Q = between(home, "+ 'Other on-screen features you can explain in plain terms if asked", '+ _aiDocCatalogPrompt()', 'accountant prompt');
 const JE_MODAL = between(home, '<div class="je-modal" id="jeModal"', '\n</div>', 'jeModal');
 
@@ -104,7 +107,7 @@ check('H5 the accountant question prompt is handed RRV8.ACCT_TERMS', /RRV8\.ACCT
       occurrences(home, 'id="oeCompleteBtn">Journal Entry Complete') === 1, /Journal Entry Complete/.test(JE_MODAL)],
     [true, true, true, true, true, false]);
 }
-check('H7 Walkthrough step 5: points at the help, says an Adjusting Entry already marked it Corrected',
+check('H7 company card guide (Overview rail + Help): points at the help, says an Adjusting Entry already marked it Corrected',
   [/Terms on this page/.test(STEP5), /Journal Entry Complete/.test(STEP5) && /already/.test(STEP5)], [true, true]);
 
 const shippedFailures = failures;

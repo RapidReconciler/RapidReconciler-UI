@@ -2217,7 +2217,8 @@ window.RRV8.glossaryFor = function (surface, role) {
  * prompt in home.html is handed this same string. One string, two readers, as with
  * GLOSSARY.
  *
- * WHY IT EXISTS. Mark Complete is step 5 of the accountant's Walkthrough and no V8
+ * WHY IT EXISTS. Mark Complete is the accountant's last step on a company card (it was step 5 of the
+ * Walkthrough; UI-273 made it the card's guide on the Overview rail and its ? Help) and no V8
  * help explained it: the University guides are V7's, and the accountant AI's list
  * of on-screen features left it out. Owner ruling 2026-10-26: document V8-only
  * actions in V8's own help. Tools/test-mark-complete-help.js checks the outcomes
