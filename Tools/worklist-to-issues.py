@@ -173,6 +173,8 @@ def waiting_on(section):
 #   rollout:<line>    after that line's next cut, then the Fleet Upgrades rollout that carries it
 #   test              after the bundle's test on Scratch
 #   rebuild           after this dev box's VALC is rebuilt from main (VLC-371): it waits while the plan lists the rebuild
+#   outpaced          while an untested draft holds the newest release of every line and a bundle line waits on its cut
+#                     (VLC-385): a state no step makes, so the check is due while it lasts and waits otherwise
 # and the rest, after a space, is prose for the reader. Keep the forms in step with VALC
 # (DevelopmentPlanService.VERIFY_EVENT). Owner 2026-11-30: "rollout" first meant the bundle lane's last step, but a
 # release reaches Demo1/2/3 through Fleet Upgrades, so the Scratch test became its own event.
@@ -183,7 +185,7 @@ def waiting_on(section):
 # waits"), so it is read afterwards, not watched for.
 VERIFY_LINE = "**Verify after:** {text}"
 VERIFY_IN_SECTION = re.compile(r"(?m)^\*\*Verify after:\*\*[ \t]*(\S.*?)?[ \t]*$")
-VERIFY_EVENT = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|release:[a-z0-9-]+|rollout(?::[a-z0-9-]+)?|test|rebuild)(?=\s|$)")
+VERIFY_EVENT = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|release:[a-z0-9-]+|rollout(?::[a-z0-9-]+)?|test|rebuild|outpaced)(?=\s|$)")
 VERIFYING = "status:verifying"
 
 
@@ -206,7 +208,7 @@ def verify_errors(rows, sections):
         text = verify_after(sec)
         if not text or not VERIFY_EVENT.match(text):
             out.append(f"{r['id']}: its Verify after line must start with a date (2026-12-06), release:<line>, rollout, "
-                       f"rollout:<line>, test or rebuild: {text!r}")
+                       f"rollout:<line>, test, rebuild or outpaced: {text!r}")
         elif r["status"].strip()[:1] != "◐":
             out.append(f"{r['id']}: a Verify after line belongs on a ◐ row (merged, waiting on its live check); this row "
                        f"is {r['status'].strip()[:1]}")
@@ -1215,10 +1217,11 @@ def hk47_self_test(rows, secs, chunks, lab):
     assert VERIFYING not in ol and "**Verify after:** 2026" not in ob.split("**Index line:**")[0], "only a ◐ row is verifying"
     assert VERIFYING in stale_labels([VERIFYING], ["status:in-progress"]), "a row that loses its line loses the label"
     for good in ("2026-12-06", "release:ui after the V8 UI cut", "rollout the next DB rollout", "rollout:ssis the .ispac",
-                 "test on Scratch", "test", "rebuild the cut hold is logged", "rebuild"):
+                 "test on Scratch", "test", "rebuild the cut hold is logged", "rebuild", "outpaced the amber step 4",
+                 "outpaced"):
         assert VERIFY_EVENT.match(good), good
     for bad in ("Sunday", "release:", "rollouts", "2026-12-6", "rollout:", "tests", "rollout:SSIS", "rebuilt from main",
-                "rebuild:valc"):
+                "rebuild:valc", "outpacedness", "outpaced:ui"):
         assert not VERIFY_EVENT.match(bad), bad
     vrows = [dict(rows[0], id="X-1", status="◐ merged"), dict(rows[0], id="X-2", status="◐ merged"),
              dict(rows[0], id="X-3", status="☐ filed"), dict(rows[0], id="X-4", status="◐ merged")]
