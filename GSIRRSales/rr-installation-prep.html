@@ -3271,6 +3271,7 @@ go</div></div>
   });
 </script>
 
+<script src="../Tools/rr-seal.js"></script>
 <script>
 (function() {
   // ============================================================
@@ -4177,55 +4178,20 @@ go</div></div>
   // ============================================================
   // The whole submission, the JDE password with it, is sealed in this browser to GSI's VALC public keys and downloaded
   // as a .rrprep file the customer attaches; the email text carries everything but the password. Only a VALC holding
-  // the matching private key opens it (RapidReconciler-Valc PrepKeyService). Every submission is sealed to every entry,
-  // so the list holds the Prod VALC's keys only (owner 2026-12-09, "Prod key only"; QA serves no customers):
-  // { kid, spki }, copied from Prod's GET /api/v1/admin/prep-key. While this list is empty the page sends the
-  // submission as before, password in the text.
-  var PREP_RECIPIENTS = [];
+  // the matching private key opens it (RapidReconciler-Valc PrepKeyService). The keys and the sealing live in
+  // ../Tools/rr-seal.js (VLC-392), shared with the server migration page, so Prod's key is listed once. While that
+  // list is empty the page sends the submission as before, password fields off.
+  function prepSealing() { return !!(window.RRSeal && window.RRSeal.sealing('prep')); }
 
-  function prepSealing() { return PREP_RECIPIENTS.length > 0; }
-
-  // ⚠ The same function as RapidReconciler-Valc /js/prep-crypto.js seal(): AES-256-GCM over the UTF-8 text with a random
-  //   12-byte iv, the AES key wrapped with RSA-OAEP (SHA-256) for each recipient. Change both or neither.
-  function prepB64(bytes) {
-    var s = '';
-    var a = new Uint8Array(bytes);
-    for (var i = 0; i < a.length; i++) s += String.fromCharCode(a[i]);
-    return btoa(s);
-  }
-  function prepUnb64(text) {
-    var s = atob(text);
-    var a = new Uint8Array(s.length);
-    for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
-    return a;
-  }
-  async function sealPrep(text, company, recipients) {
-    var subtle = window.crypto && window.crypto.subtle;
-    if (!subtle) throw new Error('This browser cannot encrypt. Use a current Microsoft Edge or Google Chrome.');
-    var aes = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
-    var iv = window.crypto.getRandomValues(new Uint8Array(12));
-    var data = await subtle.encrypt({ name: 'AES-GCM', iv: iv }, aes, new TextEncoder().encode(text));
-    var raw = await subtle.exportKey('raw', aes);
-    var wrapped = [];
-    for (var i = 0; i < recipients.length; i++) {
-      var pub = await subtle.importKey('spki', prepUnb64(recipients[i].spki), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
-      wrapped.push({ kid: recipients[i].kid, key: prepB64(await subtle.encrypt({ name: 'RSA-OAEP' }, pub, raw)) });
-    }
-    return JSON.stringify({ format: 'rrprep', v: 1, company: company || '', recipients: wrapped, iv: prepB64(iv), data: prepB64(data) });
-  }
   function prepFileName() {
     var c = (getValue('sub-company') || 'submission').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     return 'RapidReconciler-prep-' + (c || 'submission') + '.rrprep';
   }
   /** Seal the submission and download the file; resolves to the file's name, or rejects with why not. */
   async function downloadSealed() {
-    var file = await sealPrep(buildBody(false), getValue('sub-company'), PREP_RECIPIENTS);
+    var file = await window.RRSeal.seal(buildBody(false), getValue('sub-company'), 'prep');
     var name = prepFileName();
-    var url = URL.createObjectURL(new Blob([file], { type: 'application/json' }));
-    var a = document.createElement('a');
-    a.href = url; a.download = name;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    window.RRSeal.download(file, name);
     return name;
   }
   /** The email text: with the file, the password line names the attachment and the text says to attach it. */
