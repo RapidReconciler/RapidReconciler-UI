@@ -97,6 +97,7 @@ LABELS = {
     "status:blocked": ("b60205", "Blocked on something outside the code"),
     "status:verifying": ("c2e0c6", "Merged; waits on an event for its live check"),
     "needs-owner":("d93f0b", "Waiting on an owner decision or action"),
+    "release:not-held": ("c5def5", "Owner ruled it is not needed in the next release, so it does not hold the cut"),
     "investigation": ("1d76db", "Filed from a VALC Troubleshooting investigation"),
     "claude:queued": ("5319e7", "Submitted to Claude Code from VALC; waiting for the dev-box runner"),
     "claude:running": ("5319e7", "A Claude Code session is working on this"),
@@ -189,6 +190,27 @@ VERIFY_EVENT = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|release:[a-z0-9-]+|rollout(?::
 VERIFYING = "status:verifying"
 
 
+# VLC-393 (owner 2026-12-11: "VLC-392 is not required for the next release. I need a release for today's meeting"):
+# the 24 November ruling holds every cut while the Claude Queue holds work Claude can still build, and VLC-392, taken
+# that morning with none of it merged, held the VALC release on a meeting day. A row whose section has a
+# "**Not in the next release:**" line is one the owner ruled the release need not wait for: the line reaches the body
+# and the issue gets release:not-held, which VALC's hold skips (DevelopmentPlanService.holdsRelease). Only the owner
+# rules it, in his words after the colon. It is for ONE release: the session that cuts it deletes the line in the
+# same turn, so the row holds the release after that one again and a half-built chunk never rides a later cut.
+NOT_HELD = "release:not-held"
+NOT_HELD_LINE = "**Not in the next release:** {text}"
+NOT_HELD_IN_SECTION = re.compile(r"(?m)^\*\*Not in the next release:\*\*[ \t]*(\S.*?)?[ \t]*$")
+
+
+def not_held(section):
+    """The owner's words on the section's first "**Not in the next release:**" line, or None (a bare line is
+    refused by verify_errors, so a ruling never reaches GitHub without its words)."""
+    m = NOT_HELD_IN_SECTION.search(section[1]) if section else None
+    if not m:
+        return None
+    return (m.group(1) or "").strip() or ""
+
+
 def verify_after(section):
     """The text of the section's first "**Verify after:**" line, or None."""
     m = VERIFY_IN_SECTION.search(section[1]) if section else None
@@ -203,6 +225,8 @@ def verify_errors(rows, sections):
     out = []
     for r in rows:
         sec = sections.get(r["id"])
+        if sec and not_held(sec) == "":
+            out.append(f"{r['id']}: its Not in the next release line needs the owner's ruling after the colon")
         if not sec or not VERIFY_IN_SECTION.search(sec[1]):
             continue
         text = verify_after(sec)
@@ -504,7 +528,7 @@ def stale_labels(current, wanted, issue=None):
     VLC-216: reopened-in-valc has done its job once the row is live, and closed-in-valc goes from an issue that was
     reopened (else a later close on GitHub would read as a VALC close). Not from an open issue that was never
     reopened: that is a VALC close in flight (label first, then close), and removing it would turn it into a WARN."""
-    owned = set(STATUS_LABEL.values()) | {VERIFYING, "needs-owner", REOPENED_IN_VALC}
+    owned = set(STATUS_LABEL.values()) | {VERIFYING, "needs-owner", REOPENED_IN_VALC, NOT_HELD}
     out = [l for l in current if (l in owned or l.startswith(("chunk:", "module:"))) and l not in wanted]
     if CLOSED_IN_VALC in current and issue and issue.get("state") == "open" and was_reopened(issue):
         out.append(CLOSED_IN_VALC)
@@ -726,12 +750,15 @@ def build(row, section, chunk):
     title = f"[{wid}] {title_text}"[:250]
     waiting = waiting_on(section)
     verify = verify_after(section) if row["status"].strip()[:1] == "◐" else None
+    ruled = not_held(section)
     body = [chunk_line(chunk, wid), "",
             f"**Status:** {row['status'].strip()} &middot; **Need from you:** {row['need'].strip() or '—'}", ""]
     if waiting:
         body += [WAITING_LINE.format(text=waiting), ""]
     if verify:
         body += [VERIFY_LINE.format(text=verify), ""]
+    if ruled:
+        body += [NOT_HELD_LINE.format(text=ruled), ""]
     body += [f"**Index line:** {row['what'].strip()}", ""]
     if section:
         body += ["---", "", section[1]]
@@ -746,6 +773,8 @@ def build(row, section, chunk):
               f"chunk:{chunk['slug']}"]
     if row.get("module"):
         labels.append(f"module:{row['module']}")
+    if ruled:
+        labels.append(NOT_HELD)
     need = row["need"].strip()
     if need and need not in ("—", "-", "&mdash;"):
         labels.append("needs-owner")
@@ -965,6 +994,16 @@ def self_test():
     assert "needs-owner" in l and "status:in-progress" in l and "chunk:pair" in l, l
     assert b.splitlines()[0] == "**Chunk:** The pair · `pair` · step 2 of 2: VLC-4, VLC-2", b.splitlines()[0]
     assert stale_labels(["chunk:old", "chunk:pair", "claude:queued"], ["chunk:pair"]) == ["chunk:old"]
+    # VLC-393: the owner's "Not in the next release" line labels the issue and reaches its body; deleting the line
+    # after the cut takes the label off again; a line with no ruling after the colon is refused, never posted.
+    assert NOT_HELD not in l and NOT_HELD_LINE.split("{")[0] not in b, "control: no line, no label"
+    ruled_sec = ("other", "**Not in the next release:** owner 2026-12-11, the meeting needs a release\n\nmore")
+    t2, b2, l2 = build(rows[1], ruled_sec, chunks[0])
+    assert NOT_HELD in l2 and "**Not in the next release:** owner 2026-12-11, the meeting needs a release" in b2, (l2, b2)
+    assert NOT_HELD in LABELS and NOT_HELD in stale_labels([NOT_HELD, "chunk:pair"], l), "the line gone, the label goes"
+    assert verify_errors(rows, {"VLC-2": ("other", "**Not in the next release:**\n")}) == \
+        ["VLC-2: its Not in the next release line needs the owner's ruling after the colon"]
+    assert verify_errors(rows, {"VLC-2": ruled_sec}) == [], "a ruled line is not an error"
     # HK-49: a row under a "### <n>. <Name> module" index group carries module:<slug>; a row under a build-target
     # group carries none; the group ends at the next ### heading; and a row that moves out loses the label.
     mod_md = ("### 5. Housekeeping &nbsp;&middot;&nbsp; 1 live\n\n| ID | Status | What it is | Need from you |\n|---|---|---|---|\n"
