@@ -19,7 +19,7 @@
  * ⚠ The page's OWN script runs, extracted from GSIRRSales/rr-installation-prep.html, over a small fake DOM (jsdom is
  *   not a dependency of this repo). The fake answers getElementById for every id and the two radio groups; every
  *   other query returns nothing, so the checklist sections of the submission are empty here. For F5 the page's empty
- *   PREP_RECIPIENTS is replaced, in memory only, with a key made for this run: the shipped page seals for no one
+ *   RR_SEAL_RECIPIENTS (Tools/rr-seal.js) is replaced, in memory only, with a key made for this run: the shipped page seals for no one
  *   until QA and Prod publish theirs.
  *
  *   node Tools/test-prep-install-fields.js
@@ -33,6 +33,10 @@ const { webcrypto, createHash } = require('crypto');
 
 const PAGE = path.join(__dirname, '..', 'GSIRRSales', 'rr-installation-prep.html');
 const HTML = fs.readFileSync(PAGE, 'utf8');
+// VLC-392: the keys and the sealing moved to Tools/rr-seal.js, which the page loads before its own script. The test
+// runs that file first, as the page does, and swaps ITS empty key list for the run's key.
+const SEAL_SRC = fs.readFileSync(path.join(__dirname, 'rr-seal.js'), 'utf8');
+const SEAL_SEAM = 'var RR_SEAL_RECIPIENTS = [];';
 
 let pass = 0, fail = 0;
 function check(what, ok, detail) {
@@ -232,8 +236,8 @@ async function run(scriptSrc, label) {
   // F5: sealed to a key made for this run.
   {
     const k = await pair();
-    const sealedSrc = scriptSrc.replace('var PREP_RECIPIENTS = [];',
-      'var PREP_RECIPIENTS = [' + JSON.stringify({ kid: k.kid, spki: k.spki }) + '];');
+    const sealedSrc = scriptSrc.replace(SEAL_SEAM,
+      'var RR_SEAL_RECIPIENTS = [' + JSON.stringify({ kid: k.kid, spki: k.spki }) + '];');
     r.sealSeam = sealedSrc !== scriptSrc;
     const p = boot(sealedSrc);
     fill(p, 'oracle');
@@ -254,8 +258,13 @@ async function run(scriptSrc, label) {
 }
 
 (async () => {
-  const src = inlineScripts(HTML);
+  const src = SEAL_SRC + '\n;\n' + inlineScripts(HTML);
   console.log('Shipped page:');
+  // The page has to load the shared file, before its own script, or prepSealing() reads no RRSeal at all.
+  const sealTag = HTML.indexOf('<script src="../Tools/rr-seal.js"></script>');
+  const mainScript = HTML.indexOf('function prepSealing()');
+  check('F9 the page loads ../Tools/rr-seal.js before the script that seals', sealTag > 0 && mainScript > sealTag,
+    'rr-seal.js tag at ' + sealTag + ', prepSealing at ' + mainScript);
   const r = await run(src);
   check('F1 the SQL port, JDE port and Oracle service name are in the submission', r.f1, r.f1detail);
   check('F2 the ports are written as numbers, no Oracle line on SQL Server, and AS400 says the port is not used', r.f2, r.f2detail);
@@ -264,7 +273,7 @@ async function run(scriptSrc, label) {
   check('F7 the JDE port fills from the platform and keeps a typed port', r.f7, r.f7detail);
   const sqlTag = (/<input[^>]*\bid="sql-port"[^>]*>/.exec(HTML) || [''])[0];
   check('F8 the SQL Server port starts at 1433', /\bvalue="1433"/.test(sqlTag), sqlTag);
-  check('F5 seam: PREP_RECIPIENTS replaced in memory', r.sealSeam);
+  check('F5 seam: RR_SEAL_RECIPIENTS replaced in memory', r.sealSeam);
   check('F5 the sealed file opens to the ports and the password; the email text has the ports, not the password', r.f5, r.f5detail);
   // F6 is markup: the browser masks a type="password" input, and the fake DOM has no markup to ask.
   const tag = (/<input[^>]*\bid="jde-pass"[^>]*>/.exec(HTML) || [''])[0];
