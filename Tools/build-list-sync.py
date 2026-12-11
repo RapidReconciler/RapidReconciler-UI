@@ -167,8 +167,169 @@ def iso(ts):
     return ts.replace(" ", "T") + "Z" if ts else None
 
 
+# ---------------------------------------------------------------- the home (VLC-395)
+#
+# Owner 2026-12-11: "QA is home". The records live in QA's VALC; the dev VALC reads and writes them through QA's
+# /api/v1/build-list-sync route with the token Key Vault holds. This tool reads them the same way, from the same two
+# settings in the dev service's valc.xml, so it can never fold a different set of records than the page shows.
+
+VALC_XML = os.path.join(WORKSPACE, "RapidReconciler-Valc", "setup", "valc-service", "valc.xml")
+HOME_SECRET = os.environ.get("RR_BUILD_LIST_HOME_SECRET", "qav8-build-list-sync-token")
+SYNC_PATH = "/api/v1/build-list-sync"
+
+
+def xml_setting(name, path=VALC_XML):
+    """The value of --<name>= on the dev service's command line, or "" (no file, no setting)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+    except OSError:
+        return ""
+    m = re.search(r"--" + re.escape(name) + r"=([^\s\"<]+)", src)
+    return m.group(1).strip() if m else ""
+
+
+def home_settings():
+    """(home url, vault uri), both "" when the records are the dev VALC's own. RR_BUILD_LIST_HOME[_VAULT] override."""
+    url = os.environ.get("RR_BUILD_LIST_HOME", xml_setting("valc.build-list.home-url")).rstrip("/")
+    vault = os.environ.get("RR_BUILD_LIST_HOME_VAULT", xml_setting("valc.build-list.home-vault-uri")).rstrip("/")
+    if bool(url) != bool(vault):
+        raise RuntimeError("valc.build-list.home-url and home-vault-uri are set together or not at all (VLC-395)")
+    return url, vault
+
+
+def _get_json(url, headers, timeout=20):
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"), parse_float=str)
+
+
+_token = None
+
+
+def home_token(vault):
+    """The sync token, read with this VM's managed identity. Never printed."""
+    global _token
+    if _token:
+        return _token
+    imds = ("http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01"
+            "&resource=https%3A%2F%2Fvault.azure.net")
+    access = _get_json(imds, {"Metadata": "true"})["access_token"]
+    _token = _get_json(vault + "/secrets/" + HOME_SECRET + "?api-version=7.4",
+                       {"Authorization": "Bearer " + access})["value"]
+    return _token
+
+
+def home_call(home, vault, method, path, body=None):
+    import urllib.error
+    import urllib.request
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(home + SYNC_PATH + path, data=data, method=method,
+                                 headers={"Authorization": "Bearer " + home_token(vault), "Accept": "application/json",
+                                          **({"Content-Type": "application/json"} if data else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("the Build List's home (" + home + ") answered HTTP " + str(e.code) + " to " + method
+                           + " " + path + (": no sync route (no token set there, or a release before VLC-395)"
+                                           if e.code == 404 else ""))
+    return json.loads(raw, parse_float=str) if raw.strip() else None
+
+
+def norm_ts(v):
+    """An Instant as Jackson writes it (ISO text, or seconds as a number) in psql's form here: ...SS.ffffffZ."""
+    import datetime
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)) or re.fullmatch(r"-?\d+(\.\d+)?", str(v)):
+        whole, _, frac = str(v).partition(".")
+        t = datetime.datetime.fromtimestamp(int(whole), tz=datetime.timezone.utc)
+        return t.strftime("%Y-%m-%dT%H:%M:%S.") + (frac + "000000")[:6] + "Z"
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(?:Z|\+00:00)", str(v))
+    if not m:
+        raise RuntimeError("an Instant this tool cannot read: " + str(v)[:40])
+    return m.group(1) + "." + ((m.group(2) or "") + "000000")[:6] + "Z"
+
+
+def records_from_home(meetings_json, items_json):
+    """The home's two maps, as Jackson writes BuildListService's records, in load_records' shape."""
+    meetings = {k: {"updated_at": norm_ts(r.get("updatedAt")), "held_at": norm_ts(r.get("heldAt")),
+                    "notes": r.get("notes")} for k, r in (meetings_json or {}).items()}
+    items = {k: {"done": bool(r.get("done")), "done_in": r.get("doneIn"), "updated_at": norm_ts(r.get("updatedAt")),
+                 "answers": r.get("answers") or {}, "check_state": r.get("checkState"),
+                 "check_lines": r.get("checkLines") or []} for k, r in (items_json or {}).items()}
+    return meetings, items
+
+
 def load_records():
-    """(meetings {id: {updated_at, held_at, notes}}, items {id: {...}}) from VALC's two tables."""
+    """(meetings, items): from the Build List's home when valc.xml names one (VLC-395), else VALC's own tables."""
+    home, vault = home_settings()
+    if home:
+        return records_from_home(home_call(home, vault, "GET", "/meetings"), home_call(home, vault, "GET", "/items"))
+    return load_local_records()
+
+
+def full_local_records():
+    """Every field of the dev VALC's own rows, as the sync route takes them (for --copy-to-home)."""
+    m = json.loads(psql(
+        "SELECT coalesce(json_agg(t), '[]'::json) FROM (SELECT meeting_id AS id, notes, updated_by AS \"updatedBy\", "
+        + TS.format(c="updated_at") + " AS \"updatedAt\", " + TS.format(c="held_at") + " AS \"heldAt\" "
+        "FROM build_list_meetings) t") or "[]")
+    i = json.loads(psql(
+        "SELECT coalesce(json_agg(t), '[]'::json) FROM (SELECT item_id AS id, done, done_in AS \"doneIn\", answers, "
+        "check_state AS \"checkState\", check_lines AS \"checkLines\", updated_by AS \"updatedBy\", "
+        + TS.format(c="done_at") + " AS \"doneAt\", " + TS.format(c="checked_at") + " AS \"checkedAt\", "
+        + TS.format(c="updated_at") + " AS \"updatedAt\" FROM build_list_items) t") or "[]")
+    for r in m + i:
+        for k in ("updatedAt", "heldAt", "doneAt", "checkedAt"):
+            if k in r:
+                r[k] = iso(r[k])
+    for r in i:
+        r["answers"] = json.loads(r["answers"]) if isinstance(r["answers"], str) else (r["answers"] or {})
+        r["checkLines"] = json.loads(r["checkLines"]) if isinstance(r["checkLines"], str) else (r["checkLines"] or [])
+    return {r["id"]: r for r in m}, {r["id"]: r for r in i}
+
+
+def to_copy(local, home):
+    """The ids of local records the home lacks or holds older (by updatedAt); never one the home has newer."""
+    out = []
+    for k, r in local.items():
+        h = home.get(k)
+        if h is None or (norm_ts(r.get("updatedAt")) or "") > (norm_ts(h.get("updatedAt")) or ""):
+            out.append(k)
+    return sorted(out)
+
+
+def copy_to_home(dry):
+    """VLC-395, once: the dev VALC's records up to the cutover, into QA's, where QA has none or older."""
+    home, vault = home_settings()
+    if not home:
+        print("No home is set: valc.xml has no --valc.build-list.home-url (or set RR_BUILD_LIST_HOME and"
+              " RR_BUILD_LIST_HOME_VAULT for this run).")
+        return 1
+    lm, li = full_local_records()
+    hm, hi = home_call(home, vault, "GET", "/meetings") or {}, home_call(home, vault, "GET", "/items") or {}
+    cm, ci = to_copy(lm, hm), to_copy(li, hi)
+    print("copy-to-home: dev holds %d meetings and %d items; %s holds %d and %d; %d meetings and %d items to copy"
+          % (len(lm), len(li), home, len(hm), len(hi), len(cm), len(ci)))
+    if dry:
+        print("  (dry run) meetings: " + (", ".join(cm) or "none") + "; items: " + (", ".join(ci) or "none"))
+        return 0
+    for k in cm:
+        home_call(home, vault, "PUT", "/meetings/" + k, lm[k])
+    for k in ci:
+        home_call(home, vault, "PUT", "/items/" + k, li[k])
+    hm2, hi2 = home_call(home, vault, "GET", "/meetings") or {}, home_call(home, vault, "GET", "/items") or {}
+    left = to_copy(lm, hm2) + to_copy(li, hi2)
+    print("copy-to-home: verify: %s now holds %d meetings and %d items; %d dev records newer than its copy"
+          % (home, len(hm2), len(hi2), len(left)))
+    return 0 if not left else 1
+
+
+def load_local_records():
+    """(meetings {id: {updated_at, held_at, notes}}, items {id: {...}}) from the dev VALC's two tables."""
     m = json.loads(psql(
         "SELECT coalesce(json_agg(t), '[]'::json) FROM (SELECT meeting_id, notes, "
         + TS.format(c="updated_at") + " AS updated_at, " + TS.format(c="held_at") + " AS held_at "
@@ -611,6 +772,32 @@ def self_test():
         claim().write(p, apply(claim().read(p), by_row, by="me")[0])
     ok(claim().read(p) == w1, "the scratch file holds exactly the folded text after the real write path")
 
+    # VLC-395: the home's records, as Jackson writes them, read into the same shape psql gives.
+    ok(norm_ts("2026-12-11T18:18:00Z") == "2026-12-11T18:18:00.000000Z"
+       and norm_ts("2026-12-11T18:18:00.1234Z") == "2026-12-11T18:18:00.123400Z"
+       and norm_ts("1797013080.500000000") == "2026-12-11T18:18:00.500000Z"
+       and norm_ts(None) is None, "an Instant reads the same whether Jackson wrote text or seconds")
+    ok(iso("2026-12-11 18:18:00.000000") == norm_ts("2026-12-11T18:18:00Z"),
+       "the home's timestamps compare equal to psql's for the same instant (item_line matches item to meeting by it)")
+    hm_, hi_ = records_from_home(
+        {"m-1210": {"id": "m-1210", "heldAt": "2026-12-11T18:00:00Z", "notes": "n", "updatedAt": "2026-12-11T18:18:00Z"}},
+        {"63": {"id": "63", "done": True, "doneIn": "m-1210", "answers": {"vault": "RapidRec-KV-QA"}, "checkState": "pass",
+                "checkLines": ["ok"], "updatedAt": "2026-12-11T18:18:00Z"}})
+    ok(hm_["m-1210"] == {"updated_at": "2026-12-11T18:18:00.000000Z", "held_at": "2026-12-11T18:00:00.000000Z", "notes": "n"}
+       and hi_["63"]["done"] and hi_["63"]["done_in"] == "m-1210" and hi_["63"]["answers"] == {"vault": "RapidRec-KV-QA"}
+       and hi_["63"]["check_lines"] == ["ok"], "the home's records read into load_records' shape")
+    ok(to_copy({"a": {"updatedAt": "2026-12-01T00:00:00Z"}, "b": {"updatedAt": "2026-12-02T00:00:00Z"},
+                "c": {"updatedAt": "2026-12-01T00:00:00Z"}},
+               {"b": {"updatedAt": "2026-12-03T00:00:00Z"}, "c": {"updatedAt": "2026-11-30T00:00:00Z"}}) == ["a", "c"],
+       "copy-to-home copies what the home lacks or holds older, never over a newer home record")
+    xp = os.path.join(d, "valc.xml")
+    with open(xp, "w", encoding="utf-8") as f:
+        f.write('<arguments>-jar x.jar --valc.env=dev --valc.build-list.home-url=https://h.example:8443 '
+                '--valc.build-list.home-vault-uri=https://kv.vault.azure.net/</arguments>')
+    ok(xml_setting("valc.build-list.home-url", xp) == "https://h.example:8443"
+       and xml_setting("valc.build-list.home-vault-uri", xp) == "https://kv.vault.azure.net/"
+       and xml_setting("valc.build-list.page-file", xp) == "", "the two settings are read from valc.xml as VALC reads them")
+
     print(f"\n{len(fails)} failed" if fails else "\nall passed")
     return 1 if fails else 0
 
@@ -621,9 +808,14 @@ def main(argv):
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--copy-to-home", action="store_true",
+                    help="VLC-395, once at the cutover: copy the dev VALC's records into the home's where it has none"
+                         " or older (with --dry-run: list them)")
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
+    if a.copy_to_home:
+        return copy_to_home(a.dry_run)
     if a.check:
         return check()
     return run(a.by, a.dry_run)
