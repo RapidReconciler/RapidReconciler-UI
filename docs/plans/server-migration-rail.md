@@ -1,11 +1,12 @@
 # Server migration rail (VLC-392)
 
-Status: **phase 1 built, not merged** (2026-12-11): the customer doc, its form and
-`Tools/rr-seal.js`, waiting on the owner's review of the wording (ruling 3). The
-three decisions are ruled (see *Decisions*), and the measurements are in
-*Measured before building*, including the owner case with the original SID
-(cases D and E). One fact is still open: which V7 write-mode QA and Prod run,
-which phase 3 needs.
+Status: **phase 1 merged** (UI #1314, Valc #1102, 2026-12-11), **phase 2 built**
+(2026-12-11, see *Phase 2 as built*): Broker 2.14.2 re-maps an orphaned
+`rruser` (merged, released), and VALC's Server Migration page runs the V8 rail.
+Still open: `RR_SEAL_KINDS.migration` goes on once that VALC runs on Prod, and
+phase 3 (the V7 rail, rollback, and the steps below that are confirmed by hand
+today but could be measured), which needs to know which V7 write-mode QA and Prod
+run.
 
 **2026-12-11 (owner).** "We need a thorough server migration process similar to
 onboard/upgrade. The process needs to cover both V7 and V8 customers. ... This
@@ -301,8 +302,9 @@ and Daren, not part of this one.
    the case. rr-common is shared, so VALC takes the new version too.
    **Valc PR:** `kind` in the envelope and the mailbox routing (and, once that
    runs on Prod, a one-line UI PR turning `RR_SEAL_KINDS.migration` on);
-   `client_migrations`; **Start a migration** in the Support Center; the
-   Server Migration page with the V8 rail for app, DB and both; the nav badge.
+   `client_migrations`; **Start a migration** (on the page, see *Phase 2 as
+   built*); the Server Migration page with the V8 rail for app, DB and both;
+   the nav badge. *Built 2026-12-11.*
 3. **Valc PR:** the V7 checklist rail and the hand-over to Upgrade; rollback.
 4. **Docs, in the same PRs as the behavior:** `static/docs/help-server-migration.html`
    for the page (VLC-346: page facts go in the page's help, not in
@@ -313,6 +315,83 @@ Tests that must fail without the change: a migration opened on a live client
 shows no step done; a second broker's heartbeat after the rotation is not
 heard; a `kind: migration` file forwarded from the mailbox lands on the
 migration, and a file without `kind` still lands on onboarding.
+
+## Phase 2 as built (2026-12-11)
+
+**Broker #32, tag `v2.14.2`** (rr-common 1.18.1): `InstallSql.rruserSql` re-maps
+a `rruser` user that no longer matches the login's SID (`ALTER USER [rruser]
+WITH LOGIN = [rruser]`) in the database, msdb and SSISDB, and creates it only
+when no user of that name exists. Case B was run on a throwaway LocalDB
+database: the old SQL gave Msg 15023 then Msg 916; the new one gave
+`db_owner = 1` and msdb's operator role, and running it again changed nothing.
+SSISDB's copy was not run (LocalDB has no SSISDB). `InstallSqlTest` fails
+without the `ALTER USER` line. VALC vendors `libs/rr-common-1.18.1.jar`, the
+release's own jar, matching its `SHA256SUMS`.
+
+**Valc** (one PR):
+
+- **Routing.** `PrepKeyService` reads `kind` from the envelope: none means
+  `prep`, `migration` is known, anything else is refused with what it is. V146
+  adds `onboarding_intake.kind`, so a forwarded file keeps it. Onboarding lists
+  only `prep` files and refuses to take a migration file; the prep page's Open
+  refuses one too. The Support mailbox offers **Forward to Server Migration** on
+  the migration guide's subject, through the same endpoint, and names where
+  each forward went.
+- **The record.** V146's `client_migrations`: one per move, at most one open per
+  client (a partial unique index), the scope, the window, the customer's file
+  (kept sealed), the opened text with its PASSWORDS section removed, and the
+  snapshot taken when it opened. `client_migration_marks` holds each step
+  confirmed by hand, with who and when. The state is `open`, `closed` or
+  `abandoned` only: a step's progress is measured or marked, never stored as a
+  state. **V8 only**: V7 clients live in their own `v7_*` tables (VLC-99,
+  "keep them totally separate"), so phase 3 adds its own table.
+- **The page.** `/valc/server-migration`, Administrator only (no
+  `ConsoleRouteMap` entry), in the Admin group after Onboard/Upgrade, with a
+  badge counting open migrations. **Start a migration** is on this page, not
+  the Support Center as planned: it is the only place a migration is worked,
+  and a second door would need its own gate. Each step links to the band that
+  does its work (`/valc/clients?manage=<id>&tab=` opens Manage Client at a tab,
+  a new deep link). The snapshot is shown under the steps for a rollback.
+
+**Measured or confirmed.** A step VALC can see is measured against the snapshot
+or the time the migration opened, so a migration opened on a healthy client
+shows nothing done (`openedOnALiveClientShowsNothingDone`):
+
+| Step | How it is known |
+|---|---|
+| Scheduled loads stopped / back on | the SCHEDULE marker: deleted when a schedule goes off, written again when it goes on |
+| Databases re-pointed | every database's SQL Server host differs from the snapshot's |
+| Installer issued | the newest bundle was made after the migration opened |
+| New server heard | the app server's heartbeat is after that bundle |
+| Topology adopted | the app server card differs from the snapshot, or confirmed unchanged |
+| Cloudflare | shown only when the internal IP changed; done when the Domain URL resolves to it |
+| JDE source | the JDE card differs from the snapshot, or confirmed unchanged |
+| Details, window, readiness, restore, agents healthy, verification load, old servers retired | confirmed by hand |
+
+**Departures from the V8 rail above, and why:**
+
+- **The verification load is confirmed, not measured.** The load and bootstrap
+  markers keep their FIRST timestamp (`DbStepMarkerService.mark`), so they
+  cannot say a load ran after the migration opened. Measuring it needs a
+  marker that records the latest run.
+- **The freeze is measured, not done by the rail.** The step links to Manage
+  database, where the schedule is turned off; the rail sees the marker go.
+  A Freeze button calling `setScheduleEnabled(false)` is a phase 3 candidate.
+- **VALC does not read the old `rruser` SID** or print the `CREATE LOGIN` line.
+  The guide gives the DBA the query, and the Broker fix repairs the case where
+  it was missed. Reading it through the agent is a phase 3 candidate.
+- **Readiness and agents healthy are confirmed.** The Ready checklist and the
+  agents' TLS health exist elsewhere; wiring them into the rail is phase 3.
+- **Rollback is the snapshot shown, not one action.** Phase 3, as planned.
+
+**Tests.** `MigrationServiceTest` (10; arms: the installer counted without the
+opened-at condition, the file's heading check removed), `ServerMigrationsMigrationLiveTest`
+(V146 on a real Postgres; arm: without the open-migration index a second one is
+accepted), `NavBadgeControllerTest.serverMigration`, `OnboardingIntakeServiceTest`
+(a migration file routes and onboarding refuses it; an unknown kind is refused),
+`test-server-migration-page.js` (21; arm: the client name unescaped), and
+`test-vlc287-forward-to-onboarding.js` (M1, the migration forward's words).
+`EmptyDatabaseInstallLiveTest` migrates an empty database to V146.
 
 ## Measured before building (2026-12-11)
 
