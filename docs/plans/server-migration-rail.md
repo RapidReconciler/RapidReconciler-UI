@@ -378,7 +378,8 @@ shows nothing done (`openedOnALiveClientShowsNothingDone`):
   marker that records the latest run.
 - **The freeze is measured, not done by the rail.** The step links to Manage
   database, where the schedule is turned off; the rail sees the marker go.
-  A Freeze button calling `setScheduleEnabled(false)` is a phase 3 candidate.
+  A Freeze button calling `setScheduleEnabled(false)` is a phase 3 candidate
+  (built: see *Measurements as built*).
 - **VALC does not read the old `rruser` SID** or print the `CREATE LOGIN` line.
   The guide gives the DBA the query, and the Broker fix repairs the case where
   it was missed. Reading it through the agent is a phase 3 candidate.
@@ -440,7 +441,8 @@ two), `BeanConstructorsResolvableTest`.
 **Not in this phase, still to do:** measuring the V8 steps confirmed by hand
 today (a Freeze button, the old `rruser` SID read through the agent, readiness,
 agents' health, a verification-load marker that keeps the latest run).
-Rollback was built next; see below.
+Rollback was built next, then three of those five; see *Rollback as built* and
+*Measurements as built* below.
 
 ## Rollback as built (2026-12-12)
 
@@ -478,6 +480,54 @@ card never removed, the cards put back before the installer, no rollback rail,
 the catalog not restored, each failing), `ServerMigrationRollbackMigrationLiveTest`
 (V148 on a real Postgres), `test-server-migration-page.js` (45; `main`'s script
 fails the rollback checks).
+
+## Measurements as built (2026-12-12)
+
+Three of the five V8 steps listed above as confirmed by hand, built in Valc
+#1123:
+
+- **Every Data Services agent answers is measured.** It reads the customer
+  broker's heartbeat per database (`ServicesStatusService.probe`, what the
+  Clients grid reads), and counts only once every Database server, Application
+  server and JD Edwards step before it is done: a live client's agents answer
+  when the migration opens, so the heartbeat alone says nothing about the new
+  servers. A database not answering is named with the heartbeat's reason.
+- **Stop scheduled loads and Turn loads back on.** Buttons on the freeze,
+  schedule and rb-schedule steps call `MigrationScheduleService`, which switches
+  each database with Manage database's own switch
+  (`SsisDeployService.setScheduleEnabled`) and moves the Step-7 marker only when
+  the switch answers ok, so the steps' existing measurement reads the result.
+  Back on is refused until every step before it is done, the confirmed load
+  included. Each database is switched and reported on its own; one that refuses
+  is named with its reason and stays as it was.
+- **The verification load stays a confirmation, but VALC reads the load.**
+  Confirming `verify` or `rb-verify` reads each database's latest SSIS catalog
+  execution (`lastExecutionStatus`) and is refused while one failed, was
+  stopped, is running, or none ran on its SQL Server. What was read (execution,
+  outcome, end time) is kept in the confirmation's note. An unreadable catalog
+  does not block and is recorded as not read. The end time is the SQL Server's
+  clock, so it is shown, never compared with the migration's; and a DB move
+  brings a new SSIS catalog whose execution ids start again, so ids are not
+  compared either.
+
+**Still confirmed, and why:**
+
+- **Readiness of the new servers.** `InstallReadinessChecklist` probes the
+  Topology `SQL_SERVER` row through the client's broker. On a DB move that row
+  names the old server until the re-point step, which comes after Ready, so the
+  checklist would test the wrong server. Measuring it means probing a server
+  that is not yet on Topology, which the checklist does not do.
+- **The old `rruser` SID.** Reading it through the agent is possible while the
+  old server is still the one the agent reads, but the value is only useful to
+  the customer's DBA, who runs the guide's query on the old server anyway, and
+  Broker #32 already repairs a restore that missed it.
+
+**Tests.** `MigrationServiceTest` 16 (new: agents healthy only after the
+cut-over, Stop, a refused switch leaving the step open, Turn back on waiting for
+the load, the load read; arms: the cut-over gate removed, the back-on gate
+removed, the marker moved on a refusal, any load outcome accepted, the reading
+not kept, each failing), `test-server-migration-page.js` 54 (`main`'s script
+fails the button checks).
 
 ## Measured before building (2026-12-11)
 
