@@ -307,7 +307,7 @@ and Daren, not part of this one.
    the nav badge. *Built 2026-12-11.*
 3. **Valc PR:** the V7 checklist rail and the hand-over to Upgrade; rollback.
    *The V7 rail and the hand-over built 2026-12-12 (see *Phase 3 as built*);
-   rollback not yet.*
+   rollback built the same day (see *Rollback as built*).*
 4. **Docs, in the same PRs as the behavior:** `static/docs/help-server-migration.html`
    for the page (VLC-346: page facts go in the page's help, not in
    `using-valc.html`), a one-line entry in `using-valc.html`'s VALC Page Help map,
@@ -437,10 +437,47 @@ gate, a forward not marked taken: each fails one test),
 `test-server-migration-page.js` (34; arm: V7 calls sent to the V8 routes fails
 two), `BeanConstructorsResolvableTest`.
 
-**Not in this phase, still to do:** rollback as one action (V8), and measuring
-the V8 steps confirmed by hand today (a Freeze button, the old `rruser` SID
-read through the agent, readiness, agents' health, a verification-load marker
-that keeps the latest run).
+**Not in this phase, still to do:** measuring the V8 steps confirmed by hand
+today (a Freeze button, the old `rruser` SID read through the agent, readiness,
+agents' health, a verification-load marker that keeps the latest run).
+Rollback was built next; see below.
+
+## Rollback as built (2026-12-12)
+
+**Roll back...** on a V8 migration's rail shows the server's preview first and
+changes nothing until **Roll back now**, which needs a note. One transaction
+(`MigrationRollbackService`):
+
+1. **An installer for the old server, first, when the move had issued one.**
+   The move's installer rotated the agent secret, so the old server's agent
+   holds a dead one; the new installer rotates it again, which also stops the
+   new server being heard. It is issued before anything is put back, so a VALC
+   that cannot build one (no addresses, no installer) refuses with nothing
+   changed. It is not emailed: the rail's next step is sending it from Agent
+   Installer, when the customer is ready to run it on the old server.
+2. **The cards and databases go back** (`MigrationRollbackPlan`, a pure
+   function the preview, the action and the rail all read): each card's host,
+   name, port and IPs, plus its Domain URL and JD Edwards catalog (recorded in
+   the snapshot from this build on); a card deleted during the move restored; a
+   card added during the move removed, unless a database set up during the move
+   still uses it (kept, and named); each database on its old card; the client's
+   Domain URL. Passwords are never in the snapshot, so a password typed during
+   the move is not put back, and the preview says so.
+
+**The migration stays open** (badge, one-open slot) and its rail becomes the
+rollback rail, every step measured but the last: put back (the plan is empty
+again), the installer issued and sent (`notified_at`), the old server heard
+after it, the Domain URL resolving to the card's internal IP (Cloudflare is
+changed by hand, 2026-12-11 ruling), the schedules that were on at open on now,
+and a load confirmed. Close ends it as `rolled_back` (V148). A migration whose
+"old servers retired" step is confirmed cannot be rolled back; nor can one
+already rolled back.
+
+**Tests.** `MigrationRollbackServiceTest` (10, five clean runs; arms: an added
+card never removed, the cards put back before the installer, no rollback rail,
+the catalog not restored, each failing), `ServerMigrationRollbackMigrationLiveTest`
+(V148 on a real Postgres), `test-server-migration-page.js` (45; `main`'s script
+fails the rollback checks).
 
 ## Measured before building (2026-12-11)
 
