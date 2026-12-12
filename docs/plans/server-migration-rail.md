@@ -306,6 +306,8 @@ and Daren, not part of this one.
    built*); the Server Migration page with the V8 rail for app, DB and both;
    the nav badge. *Built 2026-12-11.*
 3. **Valc PR:** the V7 checklist rail and the hand-over to Upgrade; rollback.
+   *The V7 rail and the hand-over built 2026-12-12 (see *Phase 3 as built*);
+   rollback not yet.*
 4. **Docs, in the same PRs as the behavior:** `static/docs/help-server-migration.html`
    for the page (VLC-346: page facts go in the page's help, not in
    `using-valc.html`), a one-line entry in `using-valc.html`'s VALC Page Help map,
@@ -392,6 +394,53 @@ accepted), `NavBadgeControllerTest.serverMigration`, `OnboardingIntakeServiceTes
 `test-server-migration-page.js` (21; arm: the client name unescaped), and
 `test-vlc287-forward-to-onboarding.js` (M1, the migration forward's words).
 `EmptyDatabaseInstallLiveTest` migrates an empty database to V146.
+
+## Phase 3 as built (2026-12-12): the V7 rail
+
+**Which write mode QA and Prod run**, the question phase 3 waited on. QA's
+shipped config (`deploy/qav8/config/application.yml` in the Valc repo) turns
+the V7 mirror on and sets no `write-mode`, so QA runs `LOCAL`: a V7 card edit
+changes VALC's copy only. Prod has no deploy config yet. The rail works in
+either mode.
+
+**Valc** (one PR):
+
+- **The record.** V147's `v7_client_migrations` and `v7_client_migration_marks`,
+  on `v7_clients.id` (the VLC-99 ruling keeps V7 apart). The state adds
+  `upgraded`: the customer took V8. `onboarding_intake.v7_migration_id` holds a
+  forwarded file's V7 migration; a file goes to one migration, V8 or V7
+  (`onboarding_intake_one_migration`).
+- **The rail** (`V7MigrationService`): V8 offered, details, window; status back
+  to Created, agent installed and SSIS deployed, External and Internal IPs,
+  Cloudflare; databases restored and re-pointed; JD Edwards; a load with the
+  schedule back on; old servers retired.
+- **What VALC can see of V7 is its copy**, read by a Sync. In write-mode `V7`
+  the copy is V7's answer, so the status, IP and database steps are measured
+  against the snapshot. In `LOCAL` an edit changes the copy only and
+  deliberately leaves `snapshot_taken_at` alone, so a changed copy does not
+  prove V7 changed: those steps are confirmed by hand, each showing what the
+  copy says. Cloudflare is measured in both: the Domain URL resolves to the
+  copy's new Internal IP (an unchanged IP is confirmed).
+- **Taking V8** ends the migration as `upgraded`, with the note, and points the
+  operator to Onboard/Upgrade.
+- **Dev:** V7 clients are QA's and Prod's (VLC-325), so on Dev every V7 route
+  refuses with the same message as the V7 Clients tab, and the picker lists V8
+  clients only. The V7 rail is therefore tested here by unit and database tests
+  only; it can be used live on QA once a release carries it.
+- **The page**: one list for both versions, keyed `V8:<id>` / `V7:<id>` (the
+  tables number separately), the picker grouped by version, the V7 snapshot,
+  and the badge counts both.
+
+**Tests.** `V7MigrationServiceTest` (11; arms: the copy always trusted, no Dev
+gate, a forward not marked taken: each fails one test),
+`V7ServerMigrationsMigrationLiveTest` (V147 on a real Postgres),
+`test-server-migration-page.js` (34; arm: V7 calls sent to the V8 routes fails
+two), `BeanConstructorsResolvableTest`.
+
+**Not in this phase, still to do:** rollback as one action (V8), and measuring
+the V8 steps confirmed by hand today (a Freeze button, the old `rruser` SID
+read through the agent, readiness, agents' health, a verification-load marker
+that keeps the latest run).
 
 ## Measured before building (2026-12-11)
 
