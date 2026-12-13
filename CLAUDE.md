@@ -81,15 +81,16 @@ RapidReconciler-UI/                  ← repo root
 │   Note: Helpdesk Tech onboarding lives in HelpDesk/. server-migration.html
 │   lives in RRUniversity/.
 │
-├── GSIRRSales/                      ← INTERNAL: sales staff docs
-│   ├── sales-client-management.html ← workflow: prospect → contract
-│   ├── start-here-sales.html
-│   ├── rr-self-guided-tour.html
-│   ├── rr-discovery-call.html
+├── GSIRRSales/                      ← customer-facing sales documents
+│   ├── rr-fact-sheet.html
 │   ├── rr-provisioning.html
 │   ├── rr-installation-prep.html
-│   ├── proof-of-concept.html
-│   └── rr-{msa,contract,sow}-template.html
+│   ├── rr-self-guided-tour.html     ← also rr-assist-self-guided-tour, inventory-tour
+│   └── rr-v8-capability-guide.html
+│   (VLC-398, 2026-12-13: the sales process is VALC's Sales Process page, for the
+│   Sales role. The flowchart, Intro, PoC playbook, battlecard and discovery call
+│   guide left this folder; the battlecard, the discovery call guide and the
+│   contract templates are served by VALC only, never here.)
 │
 ├── Compliance/                      ← SOC 2 attestations (PDFs)
 │   ├── SOC2-Bridge-Letter.pdf
@@ -189,8 +190,10 @@ lands, so the links keep working.
   it's a triage role (not workflow execution), so its onboarding doc and
   daily tool both live on the Help Desk page.
 
-The hub's "Sales" link goes directly to `GSIRRSales/start-here-sales.html`
-(no per-team role landing page on the sales side).
+There is no sales landing page on this site. The sales team works from VALC's
+Sales Process page (`/valc/sales`, the Sales role, VLC-398): one tab per offering
+(new customer, proof of concept, V7 upgrade, server migration) and the document
+library, which links the customer-facing `GSIRRSales/` pages here.
 
 Each tech role card uses the original `entry-card` format with VIEW DETAILS →
 start-here doc and WORKFLOW → workflow doc footer links.
@@ -542,7 +545,8 @@ inlining a header block. The minimal shape:
   (`Tools/welcome-banner.css`) instead -- different design language
   for surface-level pages. Don't mix the two on the same page.
 - **Exception**: a few GSIRRSales sales-playbook docs
-  (`rr-discovery-call`, `rr-installation-prep`, `rr-provisioning`)
+  (`rr-installation-prep`, `rr-provisioning`; `rr-discovery-call` too, which
+  VALC serves since VLC-398)
   use a bespoke playbook-style header (`doc-header-titleblock` +
   `doc-header-eyebrow` + `doc-header-title` + `doc-header-subtitle`).
   Don't migrate those to the standard template without explicit
