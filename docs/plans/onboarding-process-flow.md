@@ -45,7 +45,7 @@ walkthroughs are one now, on the Onboarding page, with its band shown on the pag
 
 1. **Qualify the prospect, with an optional proof of concept.**
    - Who: GSI Sales. A PoC install also needs the customer's IT, an RR DBA and an RR network tech.
-   - Where: `sales-client-management.html` steps 1 and 2.
+   - Where: VALC's Sales Process page (VLC-398), the New customer and Proof of concept tabs. It was `sales-client-management.html` steps 1 and 2, retired.
    - Done when: the customer decides to buy.
 
 2. **Send the provisioning document.**

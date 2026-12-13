@@ -162,8 +162,8 @@ GSIRRSales, and provisioning docs. Examples:
 `GSIRRTech/installing-production-database.html` (steps 1 and 12 flow, many lines),
 `GSIRRTech/start-here-dba.html`, `start-here-network-tech.html`,
 `GSIRRTech/tech-client-management.html`, `HelpDesk/start-here-helpdesk-tech.html`,
-`GSIRRSales/rr-installation-prep.html`, `rr-discovery-call.html`,
-`rr-provisioning.html`, `sales-client-management.html`,
+`GSIRRSales/rr-installation-prep.html`, `rr-discovery-call.html` (in VALC since VLC-398),
+`rr-provisioning.html`, `sales-client-management.html` (retired by VLC-398),
 `GSIRRTech/rr-agent-reference.html`, `using-valc.html:1265-1367`. Internal /
 provisioning, all legitimate.
 
