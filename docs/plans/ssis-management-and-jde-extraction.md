@@ -27,8 +27,11 @@ outweighs the current pain.
 - The catalog **`Environments` folder is empty** — there is no per-customer
   config today; connection values are hand-set on the package after deploy.
   That empty folder is the target for VALC-generated config.
-- Only the **`Prod`** package is used per customer (`JDELab` / `POC` /
-  `RRV6r4b6` are dev/test leftovers).
+- Only the **`Prod`** package is used per V7 customer (`JDELab` / `POC` are
+  dev/test leftovers). `RRV6r4b6` is **not** a leftover: it is the
+  RapidReconciler 6.4 package, and four customers still ran 6.4 on
+  2026-12-14 (owner). Its load is described in the private SSIS repo,
+  `docs/v6r4-package.md`.
 - Current `ProtectionLevel = EncryptSensitiveWithUserKey` — sensitive
   params (passwords) are encrypted with the owner's Windows user key, which
   is exactly why a deploy only works when the owner logs in and configures

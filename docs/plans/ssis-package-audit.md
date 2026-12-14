@@ -16,7 +16,7 @@ Existing installs work and stay as-is — no migration. We're free to redesign.
 | `RapidReconciler_Prod.dtsx` | **Canonical** per-customer package | SQL Server (`MSOLEDBSQL`) |
 | `RapidReconciler_JDELab.dtsx` | Oracle-source variant (platform reference) | Oracle (`OraOLEDB`) |
 | `RapidReconciler_POC.dtsx` | Proof-of-concept | — |
-| `RRV6r4b6.dtsx` | Older v6 release | — |
+| `RRV6r4b6.dtsx` | RapidReconciler 6.4, still run by four customers (owner, 2026-12-14); described in the SSIS repo's `docs/v6r4-package.md` | SQL Server (`SQLNCLI11.1`) |
 
 Deployment model = **Project** (catalog/`.ispac`), confirmed in `.dtproj`.
 Overhaul targets a single clean package (per-platform count TBD — see §6).
