@@ -88,6 +88,7 @@ TOOLS_FILES = [
     'Tools/task-manager-panel.js',
     'Tools/doc-print.css',                  # loaded by doc-chrome.js
     'Tools/rr-seal.js',                     # sealing for rr-installation-prep and server-migration (VLC-392)
+    'Tools/testing-banner.js',              # "For internal testing only" on the sales docs, from a test VALC's link
     'Tools/analysis-workbook.html',         # the Export Analyzer (cover page card)
     'Tools/analyzer-engine.js',             # loaded by analysis-workbook.html
     'Tools/how-to-use-export-analyzer.html',
