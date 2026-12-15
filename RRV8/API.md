@@ -1495,6 +1495,15 @@ cannot approve the setup (only the customer's accounting team can).
       The snapshots are the point: marking a slice intended while it holds
       nothing is a safe call, the same slice holding $50,000 later is not, and
       the page compares the two and shows an outgrown approval as stale.
+      `itemsSnapshot` counts ITEMS, `(ShortItem, Branch)`, the page's own count;
+      until UI-274 (2026-12-15) it counted view rows, which are at item /
+      location / lot grain, so every new verdict read "items changed".
+
+      A verdict is not withdrawn: a blank `status` is refused `400`, and the page
+      offers "—" only on a slice with no verdict (UI-274); "Needs review" reopens
+      one. Every refusal (`400`, `403` without the analyst grant, `404` out of
+      scope) carries `{ reason }` (`ExcludedClassReviewRefusalAdvice`), which the
+      page shows in place of a bare status.
 
       Persisted in `dbo.RExcludedGlClassReview`. Distinct from the JDE-side
       path — a DMAAI 4152 entry with document type `98` already suppresses an

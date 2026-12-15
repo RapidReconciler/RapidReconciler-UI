@@ -496,7 +496,10 @@
             + '<td style="text-align:right"' + (Math.abs(g.amount) >= 0.005 ? ' class="xd-amt-live"' : '') + '>'
             +   fmtMoney(g.amount) + _latentChip(g) + '</td>'
             + '<td><select class="xd-status' + cls + '" data-xd-status="' + esc(g.key) + '">'
-            +   '<option value=""' + (status === '' ? ' selected' : '') + '>&mdash;</option>'
+            // UI-274 (owner 2026-12-15: "Remove the — option once a verdict exists"): "—" is only the
+            // empty state. A verdict is not withdrawn (the agent refuses a blank status, and the record
+            // of who accepted an exclusion stays); "Needs review" is how a row reopens.
+            +   (status === '' ? '<option value="" selected>&mdash;</option>' : '')
             +   '<option value="Intended"' + (status === 'Intended' ? ' selected' : '') + '>Intended</option>'
             +   '<option value="Needs review"' + (status === 'Needs review' ? ' selected' : '') + '>Needs review</option>'
             +   '<option value="Fixed"' + (status === 'Fixed' ? ' selected' : '') + '>Fixed</option>'
@@ -1009,7 +1012,7 @@
     }).then(function (saved) {
       if (saved && saved.companyNumber) _r3Reviews[g.key] = saved;
       else delete _r3Reviews[g.key];
-      renderR3();
+      // The caller redraws (UI-274), so a redraw error is never reported as a failed save.
     });
   }
 
@@ -1140,8 +1143,16 @@
         var g = _r3Groups.filter(function (x) { return x.key === sel.getAttribute('data-xd-status'); })[0];
         if (!g) return;
         sel.disabled = true;
-        saveExcludedReview(g, sel.value).catch(function (err) {
-          sel.disabled = false;
+        // UI-274: a save and the redraw after it are reported apart. Until then a redraw error after a
+        // save that LANDED read "Could not save that verdict", and a failed save left the dropdown
+        // showing the value it could not save (owner 2026-12-15, NS40 / P on Demo1).
+        saveExcludedReview(g, sel.value).then(function () {
+          try { renderR3(); }
+          catch (err) {
+            alert('Your verdict was saved, but the table could not redraw — reload the page. (' + ((err && err.message) || err) + ')');
+          }
+        }, function (err) {
+          renderR3();   // the dropdown goes back to what is saved
           alert('Could not save that verdict — ' + ((err && err.message) || 'try again.'));
         });
       });
