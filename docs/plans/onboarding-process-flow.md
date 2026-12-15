@@ -43,9 +43,9 @@ walkthroughs are one now, on the Onboarding page, with its band shown on the pag
 
 ### Phase A. Sale to signed contract (no VALC screen)
 
-1. **Qualify the prospect, with an optional proof of concept.**
-   - Who: GSI Sales. A PoC install also needs the customer's IT, an RR DBA and an RR network tech.
-   - Where: VALC's Sales Process page (VLC-398), the New customer and Proof of concept tabs. It was `sales-client-management.html` steps 1 and 2, retired.
+1. **Qualify the prospect, with an optional proof of concept or trial.**
+   - Who: GSI Sales. A PoC or trial install also needs the customer's IT, an RR DBA and an RR network tech. A PoC is one snapshot load reviewed in Teams; a trial runs for a set period (usually 60 days) on the normal refresh schedule, ended by the license end date (VLC-409).
+   - Where: VALC's Sales Process page (VLC-398), the New customer and Proof of concept or trial tabs. It was `sales-client-management.html` steps 1 and 2, retired.
    - Done when: the customer decides to buy.
 
 2. **Send the provisioning document.**
