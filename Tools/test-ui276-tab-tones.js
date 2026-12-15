@@ -100,7 +100,14 @@ const shipped = suite(HOME, 'shipped');
 const shippedFail = failures;
 const cssOk = /\.subnav-tab\.is-tone-attn\s*\{[^}]*amber-pale/.test(CSS) && /\.subnav-tab\.is-tone-clean\s*\{[^}]*green-pale/.test(CSS);
 check('C1 home-frame.css styles both tones (amber-pale, green-pale)', cssOk, null);
-const total = shippedFail + (cssOk ? 0 : 1);
+// The active toned tab keeps its fill and takes a 2px border in the tone's strong colour (owner 2026-12-15).
+const activeRule = (t) => (CSS.match(new RegExp('\\.subnav-tab\\.is-tone-' + t + '\\.is-active\\s*\\{([^}]*)\\}')) || [])[1] || '';
+const actOk = ['attn:amber', 'clean:green'].every((p) => {
+  const [t, c] = p.split(':'), r = activeRule(t);
+  return new RegExp('background:\\s*var\\(--' + c + '-pale\\)').test(r) && new RegExp('inset 0 0 0 2px var\\(--' + c + '\\)').test(r);
+});
+check('C2 the active toned tab keeps its fill and has a 2px border in its tone', actOk, { attn: activeRule('attn'), clean: activeRule('clean') });
+const total = shippedFail + (cssOk ? 0 : 1) + (actOk ? 0 : 1);
 
 function arm(name, from, to, want) {
   const m = HOME.replace(from, to);
