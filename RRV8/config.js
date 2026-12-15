@@ -4109,7 +4109,10 @@ window.RRV8 = window.RRV8 || {};
   // Slices + recorded verdicts -> the counts every surface quotes.
   //
   // `reviews` is a map keyed exactly as sliceKey() builds it; a slice counts as
-  // reviewed when its entry carries a non-blank `status`. A caller with no
+  // reviewed when its verdict SETTLES it: Intended or Fixed. "Needs review" is the
+  // analyst saying the slice is still open, so it stays open here (UI-275, owner
+  // 2026-12-15: "If all the excluded codes are intended or fixed, the band should
+  // be green"; until then any status counted, so "Needs review" read as accepted). A caller with no
   // verdict source passes nothing, and every slice reads as open — which
   // OVERSTATES the work and never hides an exclusion. That is the safe
   // direction: an older Services build with no verdict endpoint degrades to
@@ -4118,6 +4121,7 @@ window.RRV8 = window.RRV8 || {};
   // A CLASS is open while ANY of its slices lacks a verdict, because the class
   // is what maps to a DMAAI 4152 fix — it is not settled until every slice
   // under it is.
+  var SETTLED = { 'intended': 1, 'fixed': 1 };
   function progress(sl, reviews) {
     sl = sl || []; reviews = reviews || {};
     var classes = Object.create(null), open = Object.create(null), items = Object.create(null);
@@ -4132,7 +4136,7 @@ window.RRV8 = window.RRV8 || {};
       totalAmt += g.amount;
       rows += g.rowsTotal;
       var rev = reviews[g.key];
-      if (rev && String(rev.status || '').trim()) reviewed++;
+      if (rev && SETTLED[String(rev.status || '').trim().toLowerCase()]) reviewed++;
       else { open[ck] = 1; openAmt += g.amount; if (g.gl) openCodes[String(g.gl).trim()] = 1; }
       // Distinct items ACROSS slices. Summing g.items would double-count an
       // item that appeared under two stocking types; F4102's uniqueness on
@@ -4152,7 +4156,7 @@ window.RRV8 = window.RRV8 || {};
       rows: rows,
       totalAmt: totalAmt,
       openAmt: openAmt,
-      // "Every exclusion has a verdict" — NOT the same as "nothing is excluded".
+      // "Every exclusion is Intended or Fixed" — NOT the same as "nothing is excluded".
       allReviewed: nSlices > 0 && reviewed === nSlices
     };
   }
