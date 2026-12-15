@@ -6438,6 +6438,7 @@
       var on = t.k === cur;
       return '<button type="button" class="subnav-tab' + (on ? ' is-active' : '') + '" role="tab" aria-selected="' + on + '" data-sv="' + t.k + '">' + t.label + '</button>';
     }).join('');
+    _subNavTones();
     if (!nav._wired) {
       nav._wired = true;
       nav.addEventListener('click', function (e) { var b = e.target.closest('.subnav-tab'); if (b) { _setSubView(b.getAttribute('data-sv')); } });   // keep the detail-tab focus company across tab switches (single-select)
@@ -6798,8 +6799,29 @@
   // The analyst's day-brief chips (_analystBriefChips), kept for step 1's "Across your tabs" line:
   // the one place a tab says what the other two hold, now that Here's your day is gone.
   var _railChips = null;
+  // UI-276 (owner 2026-12-15: "Can the tab pills themselves be green or amber to focus the analyst
+  // better?"): each analyst tab with a chip takes the chip's state, so the tab and step 1's "Across
+  // your tabs" cannot disagree. attn amber, clean green; open (could not check) and wait (checking)
+  // stay plain, as no verdict is not a colour. A tab with no chip, and every accountant tab, is plain.
+  var TAB_TONE = { attn: 'is-tone-attn', clean: 'is-tone-clean' };
+  function _subNavTones() {
+    var nav = $('subNav'); if (!nav) return;
+    var by = {};
+    if (_viewRole() === 'analyst' && _railChips && String(_railChips.co) === String(_analystSoloCo || '')) {
+      _railChips.list.forEach(function (c) { if (c && c.key && !by[c.key]) by[c.key] = c; });
+    }
+    var tabs = nav.querySelectorAll('.subnav-tab[data-sv]');
+    for (var i = 0; i < tabs.length; i++) {
+      var b = tabs[i], c = by[b.getAttribute('data-sv')], cls = c ? TAB_TONE[c.state] : '';
+      b.classList.remove('is-tone-attn', 'is-tone-clean');
+      if (cls) b.classList.add(cls);
+      // The tone in words too: a colour alone says nothing to a screen reader.
+      if (cls) b.setAttribute('aria-description', c.text); else b.removeAttribute('aria-description');
+    }
+  }
   function _railChipsSet(co, chips) {
     _railChips = { co: String(co), list: (chips || []).slice() };
+    _subNavTones();
     if (_viewRole() === 'analyst') renderWalkRail(_curSubView(), _acctData);
   }
   // The AI insight shown in step 1, moved in rather than copied, so its "What was sent" disclosure and
