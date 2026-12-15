@@ -192,7 +192,7 @@ lands, so the links keep working.
 
 There is no sales landing page on this site. The sales team works from VALC's
 Sales Process page (`/valc/sales`, the Sales role, VLC-398): one tab per offering
-(new customer, proof of concept, V7 upgrade, server migration) and the document
+(demo, proof of concept or trial, new customer, V7 upgrade, server migration) and the document
 library, which links the customer-facing `GSIRRSales/` pages here.
 
 Each tech role card uses the original `entry-card` format with VIEW DETAILS →
