@@ -1107,6 +1107,16 @@ const AGENT_RULES = [
     note: 'Hibernate&rsquo;s dialect resolver doesn&rsquo;t recognize the SQL Server major version on the customer&rsquo;s box (e.g. SQL Server 2019 / 2022) and falls back to the SQL Server 2000 dialect. The fallback dialect is compatible with all SQL Server versions for the RR query surface, so this is informational, not an outage signal.' },
 
   // ---- Flags ----
+  // Ahead of the monitored-database rule, which reads every one of these as a reboot blip and says to restart the
+  // service (a V7 customer, 2026-12-15: 40 minutes of refusals from a named instance on a dynamic port). The two
+  // wordings are the drivers': jTDS (the V7 agent) and mssql-jdbc's SQLServerResource (V8). Not hoisted to the top,
+  // so a heartbeat that carries this error in its state still reads as a heartbeat.
+  { name: 'SQL Server refused the connection',
+    match: /Network error IOException: Connection refused|TCP\/IP connection to the host [^\n]*? has failed\. Error: "Connection refused/i,
+    severity: 'flag', blip: 'database',
+    fix: 'Nothing on the database server is listening on the port in the instance record. One or two right after SQL Server restarts need nothing. If it keeps repeating: check that SQL Server is running and that TCP/IP is enabled for it. A <strong>named instance</strong> does not listen on 1433 unless someone gave it that port, so give it a fixed port in SQL Server Configuration Manager and make the instance record use that port. Test from the agent host with <code>Test-NetConnection &lt;db server&gt; -Port &lt;port&gt;</code>. Restarting the RapidReconciler service does not fix this.',
+    note: 'The agent checks the database before it starts that database&rsquo;s RapidReconciler service, so while this repeats the service never starts, and the health-endpoint <code>Connection refused</code> lines that come with it are a consequence, not a second fault. A refusal means the server answered and nothing was listening. A firewall more often makes the attempt time out, which shows as <code>Login timed out</code>.',
+    runbook: '../Scenarios/scenario-sql-connection-refused.html' },
   { name: 'Agent cannot reach a monitored database',
     match: /(?:DatabaseManagerServiceMsSqlImpl|CompanySyncService)\b.*(?:Login timed out|Socket closed|Error connecting to database|Error when quering|Error loading companies|Error removing licensed companies)/i, severity: 'flag', blip: 'database',
     fix: 'If this just followed a reboot, give it a minute or two &mdash; the agent retries and recovers once SQL Server is up. If it hasn&rsquo;t cleared, restart that database&rsquo;s RapidReconciler service so it reconnects, then confirm SQL Server is running, the database name is correct, and the <code>rruser</code> login works against that database.',
