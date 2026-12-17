@@ -1728,31 +1728,22 @@ ${adminSection}
 
   // The active database is sticky like the rest of the session scope: a
   // selection made on Home (or any page) persists so the work pages open on
-  // the SAME database, not always dbs[0]. Stored by NAME (indices shift as
-  // the JWT changes); resolved back to an index on each hydrate.
+  // the SAME database, not always dbs[0]. Stored by key (indices shift as the
+  // JWT changes); resolved back to an index on each hydrate.
+  //
+  // UI-278: both halves DELEGATE to config.js's RRDB, which every page loads first. They used to be a second copy
+  // that stored and matched the NAME, and of two same-named databases (every customer's is RapidReconciler_Prod_V8)
+  // only the first could ever be opened. One rule, in one place: RRDB.resolveIndex / RRDB.setActive.
   function _resolveActiveDbIndex(dbs) {
     let saved = null;
     try { saved = localStorage.getItem('rrv8.activeDb'); } catch (_) {}
-    if (saved && Array.isArray(dbs)) {
-      for (let i = 0; i < dbs.length; i++) {
-        if (dbs[i] && dbs[i].n === saved) return i;
-      }
-    }
-    return 0;
+    return global.RRDB ? global.RRDB.resolveIndex(dbs, saved) : 0;
   }
 
-  /** Persist the active database (by name) and point RR_SESSION at it, so
-   *  the choice flows to every page. Pages call this from their DB picker. */
-  function setActiveDatabase(name) {
-    if (!name) return;
-    try { localStorage.setItem('rrv8.activeDb', name); } catch (_) {}
-    const s = global.RR_SESSION;
-    if (s && Array.isArray(s.dbs)) {
-      for (let i = 0; i < s.dbs.length; i++) {
-        if (s.dbs[i] && s.dbs[i].n === name) { s.activeDbIndex = i; break; }
-      }
-    }
-    if (global.RRTESTDATA) global.RRTESTDATA.render();   // UI-277 (config.js): Home switches database in place
+  /** Make `db` the active database and point RR_SESSION at it, so the choice flows to every page. Pass the dbs[]
+   *  ENTRY the picker showed (UI-278), never its name: a name can only ever mean the first entry of that name. */
+  function setActiveDatabase(db) {
+    if (global.RRDB) global.RRDB.setActive(db);   // persists, re-points RR_SESSION, redraws UI-277's strip
   }
 
   // Populate window.RR_SESSION.{user,dbs,activeDbIndex,token} from
@@ -1908,8 +1899,7 @@ ${adminSection}
         // DB on the page (cross-DB bleed); a reload re-boots cleanly against
         // the new DB. DB switching is rare, so the reload cost is acceptable.
         const dbs = (global.RR_SESSION && global.RR_SESSION.dbs) || [];
-        const name = dbs[idx] && dbs[idx].n;
-        if (name) { setActiveDatabase(name); } else { global.RR_SESSION.activeDbIndex = idx; }
+        if (dbs[idx]) { setActiveDatabase(dbs[idx]); } else { global.RR_SESSION.activeDbIndex = idx; }   // UI-278: the entry, not its name
         global.location.reload();
       });
     });

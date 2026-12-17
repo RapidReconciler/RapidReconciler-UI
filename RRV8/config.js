@@ -537,8 +537,17 @@ window.RRENV = {
  * that the JWT does NOT carry, or preferred the single dev test agent).
  *
  * THE RULE: the active DB is the sticky `rrv8.activeDb` selection (set by
- * RRV8.setActiveDatabase / RRDB.setActive on a DB switch), resolved BY NAME
- * against the token's dbs[]. The JWT has no activeDbIndex — never read one.
+ * RRV8.setActiveDatabase / RRDB.setActive on a DB switch), resolved against the
+ * token's dbs[] by UUID (UI-278). The JWT has no activeDbIndex — never read one.
+ *
+ * ⚠ UI-278: IT WAS STORED AND RESOLVED BY NAME, and a name is not a key: every
+ * customer's production database is RapidReconciler_Prod_V8 (VLC-115 moved the
+ * token and the agent to dbs[].uuid for that reason). A user holding two
+ * same-named databases picked the second and got the first, every time, on
+ * every picker. Now the saved value is keyOf(entry), the uuid, and a picker
+ * hands setActive the ENTRY it showed. A saved name (from before, or an entry
+ * with no uuid such as the 2036 dev token) still resolves to the first entry of
+ * that name, which is exactly what it did before.
  *
  * Self-sufficient: uses a hydrated window.RR_SESSION when present (sidebar.js /
  * page boot), else decodes localStorage.rrv8.token directly — so the
@@ -567,11 +576,36 @@ window.RRDB = (function () {
     var s = _session(); if (s) return s.dbs;
     var p = _decodeToken(); return (p && Array.isArray(p.dbs)) ? p.dbs : [];
   }
+  // UI-278: what a database is remembered by. Its uuid; its name only for an entry with none (the 2036 dev token).
+  function keyOf(d) { return d ? String(d.uuid || d.n || '') : ''; }
+  // UI-278: where `key` is in `list`, or -1. A uuid match wins; a name matches only when no uuid does, and then the
+  // FIRST entry of that name (a name saved before UI-278 resolves exactly as it did).
+  function find(list, key) {
+    if (!key || !Array.isArray(list)) return -1;
+    var i;
+    for (i = 0; i < list.length; i++) if (list[i] && list[i].uuid && String(list[i].uuid) === key) return i;
+    for (i = 0; i < list.length; i++) if (list[i] && list[i].n === key) return i;
+    return -1;
+  }
+  // UI-278: the ONE resolver, shared with sidebar.js (_resolveActiveDbIndex), so the two can never disagree.
+  function resolveIndex(list, saved) { var i = find(list, saved); return i < 0 ? 0 : i; }
+  // UI-278: a database's label in a picker. The short name (RapidReconciler_ dropped, the scope bands' rule), and only
+  // when ANOTHER database in `list` has the same short name, " · <host>" (host:port when the hosts match too), so two
+  // Prod_V8 can be told apart. With unique names, which is every customer user, the label is the short name alone.
+  function shortName(n) { n = String(n || ''); return n.replace(/^RapidReconciler_/, '') || n; }
+  function labelOf(d, list) {
+    if (!d) return '';
+    var s = shortName(d.n), k = keyOf(d);
+    var same = (Array.isArray(list) ? list : []).filter(function (o) { return o && o !== d && keyOf(o) !== k && shortName(o.n) === s; });
+    var ip = String(d.ip || ''), host = ip.split(':')[0];
+    if (!same.length || !host) return s;
+    var hostClash = same.some(function (o) { return String(o.ip || '').split(':')[0] === host; });
+    return s + ' · ' + (hostClash ? ip : host);
+  }
   function index() {
-    var list = dbs(), saved = null;
+    var saved = null;
     try { saved = localStorage.getItem('rrv8.activeDb'); } catch (_) {}
-    if (saved) for (var i = 0; i < list.length; i++) if (list[i] && list[i].n === saved) return i;
-    return 0;
+    return resolveIndex(dbs(), saved);
   }
   function active() { var list = dbs(); return list[index()] || list[0] || {}; }
   function name() { return active().n || '_'; }
@@ -759,11 +793,19 @@ window.RRDB = (function () {
     });
   }
 
-  function setActive(n) {
-    if (!n) return;
-    try { localStorage.setItem('rrv8.activeDb', n); } catch (_) {}
+  // UI-278: `db` is the dbs[] ENTRY the picker showed (what every picker passes), or a key (a uuid, or a name for an
+  // entry with none). An entry is found by identity first, so of two same-named databases the one picked is the one
+  // kept; a bare name can only ever mean the first of that name, which is why no picker passes one any more.
+  function setActive(db) {
+    if (!db) return;
+    var list = dbs(), i = -1;
+    if (typeof db === 'object') { i = list.indexOf(db); if (i < 0) i = find(list, keyOf(db)); }
+    else i = find(list, String(db));
+    var key = i >= 0 ? keyOf(list[i]) : (typeof db === 'object' ? keyOf(db) : String(db));
+    if (!key) return;
+    try { localStorage.setItem('rrv8.activeDb', key); } catch (_) {}
     var s = _session();
-    if (s) for (var i = 0; i < s.dbs.length; i++) if (s.dbs[i] && s.dbs[i].n === n) { s.activeDbIndex = i; break; }
+    if (s && i >= 0) s.activeDbIndex = i;
     rememberServer();
     if (window.RRTESTDATA) window.RRTESTDATA.render();   // UI-277: the new database may be test data, or not
   }
@@ -819,6 +861,7 @@ window.RRDB = (function () {
   return { dbs: dbs, index: index, active: active, name: name, agentBase: agentBase, agentBaseOf: agentBaseOf,
            valcBase: valcBase, valcGap: valcGap, valcFetch: valcFetch, setActive: setActive,
            notice: notice, responseError: responseError, uuid: uuid, category: category,
+           keyOf: keyOf, resolveIndex: resolveIndex, labelOf: labelOf,
            sessionBase: sessionBase, lastServer: lastServer, rememberServer: rememberServer };
 })();
 
@@ -1485,11 +1528,16 @@ window.RRV8 = window.RRV8 || {};
   // on the page starts again on it rather than half the page repainting. With one database it stays hidden.
   /** The databases an admin page can be about: entries with t.adm, once each, by short name. Pure. */
   window.RRV8.adminDbChoices = function (dbs) {
-    var seen = {}, out = [];
+    var seen = {}, out = [], picked = [];
     (Array.isArray(dbs) ? dbs : []).forEach(function (d) {
       if (!d || !d.n || !d.t || d.t.adm !== true) return;
       var k = String(d.uuid || d.n); if (seen[k]) return;
-      seen[k] = true; out.push({ n: d.n, label: String(d.n).replace(/^RapidReconciler_/, '') || d.n });
+      seen[k] = true; picked.push(d);
+    });
+    // UI-278: `key` (uuid, or name when there is none) is what the select's value carries and setActive receives; the
+    // label names the host only when two administered databases share a name (RRDB.labelOf).
+    picked.forEach(function (d) {
+      out.push({ n: d.n, key: String(d.uuid || d.n), label: window.RRDB.labelOf(d, picked) });
     });
     return out.sort(function (a, b) { return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }); });
   };
@@ -1497,7 +1545,7 @@ window.RRV8 = window.RRV8 || {};
     if (!host || !window.RRDB) return;
     var dbs = window.RRDB.dbs(), choices = window.RRV8.adminDbChoices(dbs);
     if (choices.length < 2) { host.hidden = true; host.innerHTML = ''; return; }
-    var activeName = (window.RRDB.active() || {}).n;
+    var activeKey = window.RRDB.keyOf(window.RRDB.active());   // UI-278: by key, not name
     if (!document.getElementById('rr-dbchoose-style')) {
       var st = document.createElement('style');
       st.id = 'rr-dbchoose-style';
@@ -1511,13 +1559,13 @@ window.RRV8 = window.RRV8 || {};
     host.hidden = false;
     host.innerHTML = '<label class="rr-dbchoose"><span class="rr-dbchoose-k">Database</span>'
       + '<select class="rr-dbchoose-sel">' + choices.map(function (c) {
-        var v = String(c.n).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        var v = String(c.key).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
         var l = c.label.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-        return '<option value="' + v + '"' + (c.n === activeName ? ' selected' : '') + '>' + l + '</option>';
+        return '<option value="' + v + '"' + (c.key === activeKey ? ' selected' : '') + '>' + l + '</option>';
       }).join('') + '</select></label>';
     host.querySelector('select').addEventListener('change', function (e) {
-      var n = e.target.value; if (!n || n === activeName) return;
-      window.RRDB.setActive(n);
+      var k = e.target.value; if (!k || k === activeKey) return;
+      window.RRDB.setActive(k);
       window.location.reload();
     });
   };

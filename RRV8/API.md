@@ -63,7 +63,14 @@ for the agent-side reason this is the way it is.
 - `dbs[i].n` &mdash; DB name (label on the user chip). A label, not a key:
   every customer's production database is `RapidReconciler_Prod_V8`.
 - `dbs[i].uuid` &mdash; the database's identity (VLC-115). VALC calls that
-  name one database take this, never the name (`RRDB.uuid()`).
+  name one database take this, never the name (`RRDB.uuid()`). **UI-278:**
+  the active database is remembered by it too: `localStorage.rrv8.activeDb`
+  holds `RRDB.keyOf(entry)` (the uuid, or the name for an entry with none,
+  such as the 2036 dev token), every picker passes `RRDB.setActive` /
+  `RRV8.setActiveDatabase` the entry it showed, and `RRDB.resolveIndex` is the
+  one resolver (sidebar.js delegates to it). A name saved before UI-278 still
+  resolves to the first entry of that name. Two databases that share a short
+  name are labelled apart by host (`RRDB.labelOf`).
 - `dbs[i].cat` &mdash; **UI-277, optional.** The database's category,
   `client_databases.category`: `TEST`, `PROD`, `DEV`, `QA`, `TR` or
   `INACTIVE`, upper case. **Absent** when the row has none (a registration

@@ -55,7 +55,11 @@ function load(src, dbs, activeName) {
   const sandbox = {
     window: {
       RRV8: {},
-      RRDB: { dbs: () => dbs, active: () => dbs.find((d) => d.n === activeName) || dbs[0] || {}, setActive: (n) => calls.setActive.push(n) },
+      // UI-278: keyOf and labelOf as RRDB ships them for unique names (test-ui278-active-db-by-uuid.js runs the real
+      // ones, two same-named databases included).
+      RRDB: { dbs: () => dbs, active: () => dbs.find((d) => d.n === activeName) || dbs[0] || {}, setActive: (n) => calls.setActive.push(n),
+              keyOf: (d) => (d ? String(d.uuid || d.n || '') : ''),
+              labelOf: (d) => String(d.n).replace(/^RapidReconciler_/, '') || d.n },
       location: { reload: () => { calls.reload++; } }
     },
     document: { getElementById: () => null, createElement: () => ({}), head: { appendChild() {} } }
@@ -88,10 +92,11 @@ const ASSERTIONS = {
   aChoiceBecomesActiveAndReloads: (src) => {
     const t = load(src, [db('Demo1', true), db('Demo2', true)], 'RapidReconciler_Demo1');
     t.R.mountDbChooser(t.host);
-    t.change('RapidReconciler_Demo1');   // the same one: nothing happens
+    // UI-278: an option's value is the database's key (its uuid; the fixture's uuid is its short name), not its name.
+    t.change('Demo1');   // the same one: nothing happens
     if (t.calls.setActive.length || t.calls.reload) return 'choosing the active database reloaded';
-    t.change('RapidReconciler_Demo2');
-    return t.calls.setActive.join() === 'RapidReconciler_Demo2' && t.calls.reload === 1 ? null
+    t.change('Demo2');
+    return t.calls.setActive.join() === 'Demo2' && t.calls.reload === 1 ? null
       : 'setActive ' + JSON.stringify(t.calls.setActive) + ' reload ' + t.calls.reload;
   }
 };

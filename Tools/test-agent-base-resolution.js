@@ -287,7 +287,7 @@ record('S2 zero direct RR_CONFIG.testAgentBase reads remain in the config slice'
  * file documents itself heavily. A size heuristic measures how chatty the
  * comments are, not whether code survived. Landmarks and a positive control
  * measure the thing itself. */
-const LANDMARKS = ['function agentBase()', 'function setActive(n)',
+const LANDMARKS = ['function agentBase()', 'function setActive(db)',   // UI-278: was setActive(n), a name
   'window.RRENV = {', 'window.RRDB = (function ()', "RRENV.get('testAgentBase')"];
 const lost = LANDMARKS.filter(k => codeOnly.indexOf(k) === -1);
 record('S2 CONTROL (negative): the strip kept every code landmark',
