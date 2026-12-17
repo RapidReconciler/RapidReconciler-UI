@@ -578,6 +578,10 @@ window.RRDB = (function () {
   // VLC-234: the active database's uuid, as the token carries it (AuthController mints dbs[].uuid). VALC keys the AI
   // feature levels by database, and a name is not a key: every customer has a RapidReconciler_Prod_V8.
   function uuid() { var u = active().uuid; return u ? String(u) : ''; }
+  // UI-277: the active database's category as the token carries it (AuthController mints dbs[].cat: TEST, PROD, DEV,
+  // QA, TR or INACTIVE), upper case, '' when the entry has none. Read from the active ENTRY, never looked up by name:
+  // every customer's production database is RapidReconciler_Prod_V8.
+  function category() { var c = active().cat; return (typeof c === 'string') ? c.trim().toUpperCase() : ''; }
   // UI-265: one database's agent address, for a caller that reads every database (the Administrator view's instance
   // roll-up). '' when the entry carries no address; agentBase() below is the active database's, with its fallbacks.
   function agentBaseOf(d) {
@@ -761,6 +765,7 @@ window.RRDB = (function () {
     var s = _session();
     if (s) for (var i = 0; i < s.dbs.length; i++) if (s.dbs[i] && s.dbs[i].n === n) { s.activeDbIndex = i; break; }
     rememberServer();
+    if (window.RRTESTDATA) window.RRTESTDATA.render();   // UI-277: the new database may be test data, or not
   }
 
   /*
@@ -813,7 +818,7 @@ window.RRDB = (function () {
   rememberServer();   // UI-235: any page load with a session keeps this PC's server address
   return { dbs: dbs, index: index, active: active, name: name, agentBase: agentBase, agentBaseOf: agentBaseOf,
            valcBase: valcBase, valcGap: valcGap, valcFetch: valcFetch, setActive: setActive,
-           notice: notice, responseError: responseError, uuid: uuid,
+           notice: notice, responseError: responseError, uuid: uuid, category: category,
            sessionBase: sessionBase, lastServer: lastServer, rememberServer: rememberServer };
 })();
 
@@ -903,6 +908,79 @@ window.RRNOTICE = (function () {
     }
   }
   return { render: render };
+})();
+
+/*
+ * RRTESTDATA — says so on every V8 page when the active database is not a production one (UI-277).
+ *
+ * Owner 2026-12-17: "Once production is live there should be an obvious way to tell which environment you are in
+ * without looking at the url". Ruled the same day ("Use that wording"): an amber strip reading exactly
+ * "Test data: <database>", and "[TEST] " before the tab title. Customers read this, so the words are fixed; change
+ * them only with the owner.
+ *
+ * ⚠ PRODUCTION SHOWS NOTHING, ON PURPOSE. Customers spend their day on their production database, and a bar that is
+ * always there reads as an alarm and then as wallpaper. Only a database whose category is known and is not PROD is
+ * marked. A database with NO category (a registration on a Dev or Prod VALC writes none) is left unmarked too: saying
+ * "Test data" about a customer's production database would be a false statement on the screen they reconcile from.
+ *
+ * Here for the reason RRNOTICE is: config.js is the one file every V8 page loads. Same placement (first in <body>, in
+ * normal flow, so it pushes the page's own top chrome down instead of covering it). It re-renders from both database
+ * setters (RRDB.setActive here, RRV8.setActiveDatabase in sidebar.js), because Home switches database in place.
+ *
+ * Amber #b45309 with white text is VALC's QA amber (VLC-415), 5.0:1.
+ */
+window.RRTESTDATA = (function () {
+  var ID = 'rr-test-data';
+  var PREFIX = '[TEST] ';
+
+  /** The database name to show, or '' when the active database is production or its category is unknown. */
+  function testDatabase() {
+    if (!window.RRDB || !RRDB.category) return '';
+    var cat = RRDB.category();
+    if (!cat || cat === 'PROD') return '';
+    var n = RRDB.active().n;
+    return (typeof n === 'string' && n) ? n : '';
+  }
+
+  function render() {
+    try {
+      var db = testDatabase();
+      var title = String(document.title || '');
+      var marked = title.indexOf(PREFIX) === 0;
+      if (db && !marked) document.title = PREFIX + title;
+      if (!db && marked) document.title = title.slice(PREFIX.length);
+
+      var existing = document.getElementById(ID);
+      if (!db) { if (existing && existing.parentNode) existing.parentNode.removeChild(existing); return false; }
+      // textContent, never innerHTML: the name comes from a token, and the strip is on every page.
+      if (existing) { existing.textContent = 'Test data: ' + db; return true; }
+
+      var bar = document.createElement('div');
+      bar.id = ID;
+      bar.setAttribute('role', 'note');
+      bar.style.cssText = [
+        'background:#b45309', 'color:#fff',
+        'font:700 13px/1.4 "Open Sans",system-ui,sans-serif', 'letter-spacing:.01em',
+        'padding:6px 16px', 'text-align:center'
+      ].join(';');
+      bar.textContent = 'Test data: ' + db;
+      document.body.insertBefore(bar, document.body.firstChild);
+      return true;
+    } catch (_) {
+      // A broken strip must never take a page down with it.
+      return false;
+    }
+  }
+
+  // Guarded for "no DOM at all": three behaviour tests run slices of this file in a Node vm (see RRNOTICE).
+  if (typeof document !== 'undefined' && document) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', render);
+    } else {
+      render();
+    }
+  }
+  return { render: render, testDatabase: testDatabase };
 })();
 
 /*

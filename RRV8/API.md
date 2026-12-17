@@ -60,7 +60,21 @@ for the agent-side reason this is the way it is.
 - `dbs[i].ip` &mdash; per-DB agent URL + port. V8's user-menu DB
   switcher picks among these; the active one becomes the API base
   for the session.
-- `dbs[i].n` &mdash; DB name (label on the user chip).
+- `dbs[i].n` &mdash; DB name (label on the user chip). A label, not a key:
+  every customer's production database is `RapidReconciler_Prod_V8`.
+- `dbs[i].uuid` &mdash; the database's identity (VLC-115). VALC calls that
+  name one database take this, never the name (`RRDB.uuid()`).
+- `dbs[i].cat` &mdash; **UI-277, optional.** The database's category,
+  `client_databases.category`: `TEST`, `PROD`, `DEV`, `QA`, `TR` or
+  `INACTIVE`, upper case. **Absent** when the row has none (a registration
+  on a Dev or Prod VALC writes none), never null or `""`. Read through
+  `RRDB.category()`, from the active entry, never looked up by name.
+  `RRTESTDATA` (config.js) marks every page when it is present and not
+  `PROD`: an amber strip reading exactly `Test data: <dbs[i].n>` first in
+  `<body>`, and `[TEST] ` before the tab title (owner's wording,
+  2026-12-17). `PROD` and an absent category show nothing. Like the
+  rest of the token it is as fresh as the sign-in, so a category changed
+  in VALC shows at the next sign-in.
 - `dbs[i].i` &mdash; allowed companies (Inventory). Drives the
   Company filter universe on every page.
 - `dbs[i].a` / `as` / `aite` / `aprs` / `rs` / `su` &mdash; permission
