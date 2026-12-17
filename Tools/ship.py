@@ -27,15 +27,16 @@ So the waiting moves off the session:
 
          It falls back to waiting in the FOREGROUND, the old gated flow written
          once in code, when GitHub cannot be trusted with the merge:
-           * the repo has no required checks (DB: bump-db-version.yml pushes to
-             main with GITHUB_TOKEN, which a ruleset would refuse, and a user
-             account cannot give GITHUB_TOKEN a bypass -- HK-14);
+           * the repo has no required checks (no repo today; DB had none until
+             its bump bot moved to a deploy key, the ruleset's one bypass,
+             because a user account cannot give GITHUB_TOKEN a bypass -- HK-14);
            * auto-merge is off for the repo;
            * a check that is NOT required registered and has not passed. Auto-merge
-             waits only for required checks, and the path-filtered gates (UI
-             `fingerprint` and `cards`, Broker `upgrade-script`, all of DB's) can
-             never be required: a filtered workflow does not report on a PR it
-             skips, so requiring one blocks every other PR forever.
+             waits only for required checks, and a path-filtered gate (UI
+             `fingerprint` and `cards`, Broker `upgrade-script`) can never be
+             required: a filtered workflow does not report on a PR it skips, so
+             requiring one blocks every other PR forever. DB's gates moved their
+             filter into a `paths` job (pr_paths_match.py) so they report always.
 
   sync   what the session used to do after every merge, done by a scheduled task
          every 5 minutes instead (see install-task), for all six repos:

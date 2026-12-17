@@ -685,9 +685,9 @@ versed analyst, not a layperson. Keep that voice:
   turns on GitHub auto-merge: GitHub squash-merges when the ruleset's
   required checks pass and never on a red or missing one. The session
   is then done. It waits in the foreground only when GitHub can't be
-  trusted with the merge, and says why: DB (no ruleset, see the
-  workspace `CLAUDE.md`), or a path-filtered check that isn't required
-  (`fingerprint`, `cards`) ran on this PR. A red check stops it and the
+  trusted with the merge, and says why: a path-filtered check that
+  isn't required (`fingerprint`, `cards`) ran on this PR. (DB has a
+  ruleset too since 2026-12-17; see the workspace `CLAUDE.md`.) A red check stops it and the
   PR stays open; `open-prs.py` marks it `FAILING`. Bots, Dev, the main
   clone and merged branches are the sync task's job (below), not the
   session's. Only stop to ask on a genuine obstacle (conflict, red
