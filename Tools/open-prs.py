@@ -70,6 +70,24 @@ def age_days(iso):
     return (datetime.now(timezone.utc) - then).days
 
 
+FAILED_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+FAILED_STATES = {"FAILURE", "ERROR"}
+
+
+def failing_checks(pr):
+    """Names of the checks in statusCheckRollup that did not pass (check runs and
+    commit statuses both), sorted and de-duplicated."""
+    out = set()
+    for c in pr.get("statusCheckRollup") or []:
+        if (c.get("conclusion") or "").upper() in FAILED_CONCLUSIONS or \
+                (c.get("state") or "").upper() in FAILED_STATES:
+            out.add(c.get("name") or c.get("context") or "?")
+    return sorted(out)
+
+
+PR_FIELDS = "number,title,headRefName,author,createdAt,isDraft,mergeable,statusCheckRollup,autoMergeRequest"
+
+
 def render(pr, counted_flags=None):
     """Format one PR row. Split out so --self-test can exercise it against real
     data: with every repo at zero open, the formatting path would otherwise never
@@ -85,6 +103,14 @@ def render(pr, counted_flags=None):
     # to go and check what it contains, never a verdict.
     if d is not None and d >= 30:
         flags.append("STALE?")
+    # Since ship.py (2026-12-17) a session hands the merge to GitHub and walks
+    # away, so a red check no longer has anybody watching it. This is where it
+    # surfaces: an auto-merge PR whose check failed simply stays open.
+    failing = failing_checks(pr)
+    if failing:
+        flags.append("FAILING:" + ",".join(failing))
+    if pr.get("autoMergeRequest"):
+        flags.append("AUTO-MERGE")
     if counted_flags is not None:
         counted_flags.extend(flags)
     tail = ("  [%s]" % " ".join(flags)) if flags else ""
@@ -114,8 +140,7 @@ def self_test():
     # ---- A: real data ----
     data, err = gh_json([
         "pr", "list", "-R", "%s/RapidReconciler-Agent" % OWNER, "--state", "closed",
-        "--limit", "3", "--json",
-        "number,title,headRefName,author,createdAt,isDraft,mergeable",
+        "--limit", "3", "--json", PR_FIELDS,
     ])
     if err is not None or not data:
         print("  FAIL  A: could not fetch closed PRs to render (%s)" % (err or "empty"))
@@ -148,6 +173,27 @@ def self_test():
          {"number": 4, "title": "t", "headRefName": "b", "author": {"login": "x"},
           "createdAt": old_iso, "isDraft": True, "mergeable": "MERGEABLE"},
          "DRAFT", True),
+        ("FAILING names the red check",
+         {"number": 5, "title": "t", "headRefName": "b", "author": {"login": "x"},
+          "createdAt": old_iso, "isDraft": False, "mergeable": "MERGEABLE",
+          "statusCheckRollup": [{"__typename": "CheckRun", "name": "build and test",
+                                 "status": "COMPLETED", "conclusion": "FAILURE"},
+                                {"__typename": "CheckRun", "name": "scan report",
+                                 "status": "COMPLETED", "conclusion": "SKIPPED"}]},
+         "FAILING:build and test", True),
+        ("no FAILING when every check passed or skipped",
+         {"number": 6, "title": "t", "headRefName": "b", "author": {"login": "x"},
+          "createdAt": old_iso, "isDraft": False, "mergeable": "MERGEABLE",
+          "statusCheckRollup": [{"__typename": "CheckRun", "name": "checks",
+                                 "status": "COMPLETED", "conclusion": "SUCCESS"},
+                                {"__typename": "CheckRun", "name": "deploy",
+                                 "status": "COMPLETED", "conclusion": "SKIPPED"}]},
+         "FAILING", False),
+        ("AUTO-MERGE is surfaced",
+         {"number": 7, "title": "t", "headRefName": "b", "author": {"login": "x"},
+          "createdAt": old_iso, "isDraft": False, "mergeable": "MERGEABLE",
+          "autoMergeRequest": {"mergeMethod": "SQUASH"}},
+         "AUTO-MERGE", True),
     ]
     for label, pr, token, want in cases:
         got = token in render(pr)
@@ -173,7 +219,7 @@ def main():
     for repo, _dirname in REPOS:
         data, err = gh_json([
             "pr", "list", "-R", "%s/%s" % (OWNER, repo), "--state", "open",
-            "--json", "number,title,headRefName,author,createdAt,isDraft,mergeable",
+            "--json", PR_FIELDS,
         ])
         if err is not None:
             broken.append(repo)

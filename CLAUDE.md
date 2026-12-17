@@ -675,19 +675,23 @@ versed analyst, not a layperson. Keep that voice:
   edits don't need permission to keep going; the owner reads the
   diff at commit time, not after every edit.
 
-- **When the owner says "commit," run the full commit-to-sync flow
-  end-to-end — don't pause to ask whether to push.** "Commit" means:
-  git commit (with the `Release-Note:` trailer in the **commit
-  message**) → `git push -u origin <branch>` → open PR via
-  `gh pr create` →
-  **`gh pr checks <num> --watch --fail-fast`** → `gh pr merge --squash`
-  → poll for bot commits to settle → fast-forward the owner's main
-  clone (the next bullet). Only stop to ask
-  if you hit a genuine obstacle (merge conflict, CI failure,
-  destructive-action prompt). "Should I push next?" is not a question
-  to ask — the owner considers the full sequence one action. Use the
-  full path `/c/Program Files/GitHub CLI/gh.exe` since `gh` isn't on
-  the PATH the Bash tool sees.
+- **When the owner says "commit," commit and run `Tools/ship.py` —
+  don't pause to ask whether to push, and don't sit on CI (2026-12-17).**
+  From the worktree: `git commit` (the `Release-Note:` trailer goes in
+  the **commit message**), then
+  `python C:/source/repos/RapidReconciler-AI/Tools/ship.py`
+  (`--title` when the branch has several commits). It pushes, opens or
+  reuses the PR, waits about a minute for the checks to *register*, and
+  turns on GitHub auto-merge: GitHub squash-merges when the ruleset's
+  required checks pass and never on a red or missing one. The session
+  is then done. It waits in the foreground only when GitHub can't be
+  trusted with the merge, and says why: DB (no ruleset, see the
+  workspace `CLAUDE.md`), or a path-filtered check that isn't required
+  (`fingerprint`, `cards`) ran on this PR. A red check stops it and the
+  PR stays open; `open-prs.py` marks it `FAILING`. Bots, Dev, the main
+  clone and merged branches are the sync task's job (below), not the
+  session's. Only stop to ask on a genuine obstacle (conflict, red
+  check, destructive prompt).
 
 - **⚠ A trailer in the PR body never publishes.** This repo squashes
   with `squash_merge_commit_message = COMMIT_MESSAGES` (measured
@@ -699,6 +703,17 @@ versed analyst, not a layperson. Keep that voice:
   PR, which is how that happened. Put the trailer in the commit
   message. Copying it into the PR body as well is harmless. Before
   merging, `git log -1 --format=%B` on the head commit should show it.
+
+- **The CI gate is enforced by GitHub now, and the four bullets below
+  are why `ship.py` reads check runs the way it does (2026-12-17).**
+  `main`'s ruleset (22760277) requires every check that reports on an
+  ordinary PR: `callsites`, `namespace`, `parsecheck`, `botmerge`,
+  `build`, `selftests`, `renderer`, `packager`, `deploy` (skipped on a
+  PR, which counts as passing). A new PR-triggered workflow must be
+  added to the ruleset, or auto-merge will not wait for it; `ship.py`
+  catches a registered non-required check and waits in the foreground
+  instead, but only for that PR. If you merge by hand for any reason,
+  the four bullets below still hold.
 
 - **The CI gate is a STOP, and it has to be gated on the exit code,
   not chained after it (HK-8, 2026-09-03).** Valc PR #224 merged while
@@ -744,8 +759,9 @@ versed analyst, not a layperson. Keep that voice:
   PR of that day it switched the worktree to `Dev` and reverted a
   working-tree file. Harmless then; with pending work in the tree it
   would not be. Merge without the flag, then
-  `git push origin --delete <branch>`. The local branch cleanup already
-  happens in the stale-branch-state bullet below.
+  `git push origin --delete <branch>`. `ship.py` never passes it; head
+  branches are deleted by the repo setting `delete_branch_on_merge` and
+  local ones by the sync task.
 
 - **Before running the commit flow, sweep the docs.** When the
   owner says "commit," check the working-tree diff and ask:
@@ -795,45 +811,23 @@ versed analyst, not a layperson. Keep that voice:
   file, navigating a preview, regenerating a fixture — never
   warrant a confirmation prompt.
 
-- **After every PR merge, auto-pull origin/main into the owner's main
-  clone — no "say synced" handshake.** The worktree shares its `.git/`
-  dir with the owner's main clone at `C:/source/repos/RapidReconciler-AI`
-  (the GitHub repo was renamed to `RapidReconciler-UI`, but the local
-  directory kept the old `RapidReconciler-AI` name — the remote name and
-  the on-disk name differ on purpose; don't "correct" this path to match
-  the remote), so once the bots have settled, run
-  `git -C "C:/source/repos/RapidReconciler-AI" pull --ff-only origin main`
-  to update the main clone, then fast-forward / reset the worktree
-  branch to match. Report the new main SHA + which bot commits landed.
-  If the pull fails (uncommitted changes in the main clone, owner on a
-  non-main branch, etc.) — DON'T force or destroy. Surface the failure
-  and let the owner resolve it manually. (Saved to memory as
-  `feedback_auto_pull_main.md`.)
-
-- **After the merge + main pull, clean up stale branch state.** This
-  closes the loop that bit twice when feature branches were retried:
-  the previous PR squash-merged with `--delete-branch`, but the local
-  worktree branch kept the pre-squash commits, so the next push pushed
-  duplicates that GitHub flagged as "CONFLICTING" against main. Run:
-    1. `git -C "<worktree>" fetch --prune` to drop remote-tracking refs
-       whose upstream branch was deleted (silences the
-       "upstream is gone" warning).
-    2. `git -C "<worktree>" reset --hard origin/main` on the worktree
-       branch so its tip matches the just-merged main. The next commit
-       on this worktree starts cleanly from the squashed state, no
-       leftover commits to rebase away. Safe because the working tree
-       has no pending changes at this point (we just merged); skip if
-       the working tree isn't clean.
-    3. `git -C "<worktree>" branch -d <branch-name>` if the worktree
-       branch is single-use (Claude-named like
-       `claude/<adjective>-<sha>`) and we're done with it. Skip if the
-       worktree is staying on the same branch for another round of
-       work. The explicit `git push origin --delete <branch>` after the
-       merge cleans the remote; this cleans the local side too. (It
-       used to say the `--delete-branch` flag did the remote half —
-       that flag is no longer used, see the warning above.)
-  Skip any of these steps that would destroy uncommitted work, and
-  surface the situation so the owner can clean up manually.
+- **After a merge, the sync task catches everything up; no session
+  waits for it (2026-12-17).** The `RR Ship Sync` scheduled task runs
+  `ship.py sync` every 5 minutes as the owner: it fetches all six repos,
+  fast-forwards Dev to main on GitHub (plain push, never forced), runs
+  `merge --ff-only` on each main clone that is on Dev or main (skipping
+  Valc while a VALC rebuild is `building`), and deletes local `claude/*`
+  branches whose tip equals a merged PR's head and that no worktree has
+  checked out. That covers the bot commits too, so nobody waits for the
+  bots. It never forces, never removes a worktree, and keeps (and
+  reports) a branch holding commits its PR never merged or a PR merged
+  past a failing check. `ship.py status` is a SessionStart hook: an
+  `!! SHIP SYNC` line means the task stopped or a repo reported an
+  error. The main clone directory keeps its old `RapidReconciler-AI`
+  name although the GitHub repo is `RapidReconciler-UI`; don't
+  "correct" either.
+  A worktree whose branch has merged starts its next change from
+  `origin/main` (`git switch -c claude/<row-id>-<sha> origin/main`).
 
 - **Auto-regen + release-notes + doc-dates commits land after every
   push to main.** Three GitHub Actions fire:
