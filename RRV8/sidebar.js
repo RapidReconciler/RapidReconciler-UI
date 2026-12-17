@@ -1752,6 +1752,7 @@ ${adminSection}
         if (s.dbs[i] && s.dbs[i].n === name) { s.activeDbIndex = i; break; }
       }
     }
+    if (global.RRTESTDATA) global.RRTESTDATA.render();   // UI-277 (config.js): Home switches database in place
   }
 
   // Populate window.RR_SESSION.{user,dbs,activeDbIndex,token} from
