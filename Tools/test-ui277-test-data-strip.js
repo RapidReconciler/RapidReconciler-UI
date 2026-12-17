@@ -52,7 +52,7 @@ function sliceConfig(src) {
   return src.slice(start, close + '\n})();'.length);
 }
 function sliceSetActiveDatabase(src) {
-  const at = src.indexOf('  function setActiveDatabase(name) {');
+  const at = src.indexOf('  function setActiveDatabase(db) {');
   const end = at < 0 ? -1 : src.indexOf('\n  }\n', at);
   if (at < 0 || end < 0) throw new Error('cannot find setActiveDatabase in sidebar.js');
   return src.slice(at, end + '\n  }\n'.length);
@@ -176,7 +176,7 @@ function checks(src) {
 
   // S7
   p = page(src, [PROD, QA], PROD.n);
-  p.__setActiveDatabase(QA.n);
+  p.__setActiveDatabase(QA);   // a picker passes the entry it showed (UI-278)
   add('S7. RRV8.setActiveDatabase PROD -> QA draws the strip', strips(p).length === 1 && strips(p)[0].textContent === 'Test data: RapidReconciler_Demo1', strips(p).length + ' strips');
 
   // S8
@@ -219,7 +219,8 @@ arm('B, an unknown category is marked', 'config', "if (!cat || cat === 'PROD') r
 arm('C, the prefix is never taken off', 'config', 'if (!db && marked) document.title = title.slice(PREFIX.length);', '', /^S6\. RRDB\.setActive QA -> PROD: the prefix goes/);
 arm('D, a second prefix is not guarded', 'config', 'if (db && !marked) document.title', 'if (db) document.title', /^S5\. drawn twice: still one prefix/);
 arm('E, RRDB.setActive does not re-render', 'config', 'if (window.RRTESTDATA) window.RRTESTDATA.render();', '', /^S6\. RRDB\.setActive QA -> PROD: the strip goes/);
-arm('F, sidebar.js does not re-render', 'sidebar', 'if (global.RRTESTDATA) global.RRTESTDATA.render();', '', /^S7\./);
+// UI-278: sidebar.js's setter delegates to RRDB.setActive, which re-renders; cutting the delegation must turn S7 red.
+arm('F, sidebar.js does not reach RRDB.setActive', 'sidebar', 'if (global.RRDB) global.RRDB.setActive(db);', '', /^S7\./);
 arm('G, the category is read case-sensitively', 'config', "return (typeof c === 'string') ? c.trim().toUpperCase() : '';", "return (typeof c === 'string') ? c : '';", /^S4\. " prod " is production/);
 arm('H, a second strip is not guarded', 'config', "if (existing) { existing.textContent = 'Test data: ' + db; return true; }", '', /^S5\. drawn twice: still one strip/);
 

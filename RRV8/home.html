@@ -1419,7 +1419,7 @@
   // Open a per-database page for one database from the instance view: it becomes the active database first, because
   // every per-database page reads the active one.
   function _openOnDb(db, href) {
-    if (db && db.n && window.RRV8 && window.RRV8.setActiveDatabase) window.RRV8.setActiveDatabase(db.n);
+    if (db && window.RRV8 && window.RRV8.setActiveDatabase) window.RRV8.setActiveDatabase(db);   // UI-278: the entry
     window.location.href = href;
   }
   // Mirror sidebar.js applyClientModuleCaps: a module shows when BOTH the
@@ -2009,14 +2009,16 @@
     // UI-266: the picker is hidden on the Administrator view by a CSS rule on body[data-view-role="admin"] (see the
     // stylesheet), for a Power User as well as an Administrator, and comes back on the Analyst and Accountant views.
     wrap.hidden = false;
-    label.textContent = dbShortName((dbs[idx] || dbs[0] || {}).n);
+    // UI-278: RRDB.labelOf is the short name, plus the host only when two databases share a name (two Prod_V8).
+    var lab = function (d) { return (window.RRDB && RRDB.labelOf) ? RRDB.labelOf(d, dbs) : dbShortName((d || {}).n); };
+    label.textContent = lab(dbs[idx] || dbs[0]);
     // Sorted by display name; data-db stays the ORIGINAL index (the menu handler
     // reads it via getAttribute('data-db') to index RR_SESSION.dbs).
     var opts = dbs.map(function (db, i) { return i; })
-      .sort(function (a, b) { return dbShortName(dbs[a].n).localeCompare(dbShortName(dbs[b].n), undefined, { numeric: true, sensitivity: 'base' }); })
+      .sort(function (a, b) { return lab(dbs[a]).localeCompare(lab(dbs[b]), undefined, { numeric: true, sensitivity: 'base' }); })
       .map(function (i) {
         return '<button type="button" class="umr-opt' + (i === idx ? ' is-active' : '') +
-          '" data-db="' + i + '">' + esc(dbShortName(dbs[i].n)) + '</button>';
+          '" data-db="' + i + '">' + esc(lab(dbs[i])) + '</button>';
       }).join('');
     menu.innerHTML = '<div class="umr-label">Active database</div>' + opts;
     renderModulePill();   // module availability is per database (m + t), so it re-renders with the DB
@@ -4903,12 +4905,13 @@
       var i = parseInt(e.target.value, 10);
       if (isNaN(i)) return;
       var db = (window.RR_SESSION.dbs || [])[i];
-      if (!db || !db.n) return;
-      // Single source of truth for "the active database": persist by name AND
+      if (!db) return;
+      // Single source of truth for "the active database": persist it AND
       // point RR_SESSION at it in one call, so the in-memory index and the
       // sticky localStorage value can never drift (the drift that scoped a
       // reminder to the wrong DB). Everything below derives from this.
-      if (window.RRV8 && window.RRV8.setActiveDatabase) window.RRV8.setActiveDatabase(db.n);
+      // UI-278: the entry, not db.n: of two same-named databases the name could only ever mean the first.
+      if (window.RRV8 && window.RRV8.setActiveDatabase) window.RRV8.setActiveDatabase(db);
       else window.RR_SESSION.activeDbIndex = i;
       _dbGen++;             // invalidate every in-flight per-DB request from the prior DB
       _dbSwitched = true;   // reset the working period to the new DB's open period
