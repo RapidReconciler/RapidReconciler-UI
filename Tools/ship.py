@@ -5,6 +5,7 @@
                                       run from a worktree, after `git commit`
     python Tools/ship.py sync [--repo NAME] [--dry-run] [--quiet]
     python Tools/ship.py status       one line for the SessionStart hook
+    python Tools/ship.py minutes [--refresh]  the Actions budget line (--refresh reads GitHub now)
     python Tools/ship.py install-task register the 5-minute sync task (this user)
     python Tools/ship.py --self-test
 
@@ -66,10 +67,29 @@ So the waiting moves off the session:
          run in 20 minutes, when any repo reported an error, or when a branch was
          merged past a failing check. Wired as a SessionStart hook.
 
+  minutes (2026-12-18) the Actions budget line, printed by `status` and by `ship`.
+         The plan includes $18 of Actions a month, 3,000 Linux minutes, for the
+         five PRIVATE repos (the UI repo is public, so free). December ran at
+         ~3,800 for the month, 87% of it Valc's `build and test` on PRs at ~10
+         billed minutes each, so the number that decides the month is how many
+         Valc PR builds a day. A full sync refreshes a tally in
+         _ship/actions-minutes.json at most every 10 minutes: every run of the
+         month, billed from its jobs (wall time rounded UP to the minute per job,
+         Windows at $0.010/$0.006, self-hosted and zero-step jobs free). That
+         estimate matched GitHub's billing report per repo in November and
+         VALC's Development Queue chip within 3% on 2026-12-18. It is read
+         incrementally and time-boxed, so the 4-minute task limit holds even on
+         the 1st of the month. `ship` reads the cache only; it never waits on it.
+         A month listed in _ship/actions-overage-accepted.txt (the owner accepted
+         paying past the allowance; 2026-12 was) prints its projected cost and
+         never alarms. A new month alarms again until the owner rules on it.
+
 State lives in C:/source/repos/_ship/ (outside every repo, like HANDOFF.md).
 """
 import argparse
+import calendar
 import json
+import math
 import os
 import re
 import subprocess
@@ -108,6 +128,20 @@ TASK_MINUTES = 5
 STALE_MINUTES = 20
 LOCK_STALE_SECONDS = 600
 LOG_KEEP_LINES = 2000
+
+MINUTES_FILE = STATE_DIR / "actions-minutes.json"
+# One YYYY-MM per line: months the owner has accepted paying past the allowance (2026-12, ruled 2026-12-18:
+# "Accept overage"). That month's line still prints, with the projected cost, but is not an alarm.
+OVERAGE_ACCEPTED_FILE = STATE_DIR / "actions-overage-accepted.txt"
+LINUX_USD = 0.006
+PRIVATE_REPOS = [r for r, _ in REPOS if r != "RapidReconciler-UI"]   # the public UI repo bills nothing
+INCLUDED_MINUTES = 3000              # $18 included (GitHub Pro) / $0.006 per Linux minute
+RATE_WINDOWS = 10 / 6                # $0.010 a Windows minute, as Linux minutes
+RATE_MACOS = 62 / 6                  # $0.062
+MINUTES_REFRESH_MINUTES = 10
+MINUTES_TIME_BOX = 90                # seconds of per-run job reads in one sync pass
+MINUTES_STALE_MINUTES = 30
+VALC_PR = ("RapidReconciler-Valc", "build and test", "pull_request")
 
 PASSING = {"success", "skipped", "neutral"}
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW: the task runs every 5 min in the owner's session
@@ -294,6 +328,125 @@ def render_status(state, now):
     return lines, alarm
 
 
+def parse_iso(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def job_billed(job):
+    """One job -> billed Linux-minute equivalents. job: started_at, completed_at, labels, steps (a count)."""
+    if not job.get("started_at") or not job.get("completed_at") or not job.get("steps"):
+        return 0.0   # never started, or a zero-step refusal/cancel: GitHub bills nothing
+    labels = [str(l).lower() for l in job.get("labels") or []]
+    if "self-hosted" in labels:
+        return 0.0
+    rate = RATE_WINDOWS if any("windows" in l for l in labels) else RATE_MACOS if any("macos" in l for l in labels) else 1.0
+    secs = (parse_iso(job["completed_at"]) - parse_iso(job["started_at"])).total_seconds()
+    return math.ceil(max(0.0, secs) / 60) * rate
+
+
+def month_bounds(now):
+    start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    days = calendar.monthrange(now.year, now.month)[1]
+    end = datetime.fromtimestamp(start.timestamp() + days * 86400, timezone.utc)
+    return start, end
+
+
+def overage_accepted(now):
+    try:
+        months = OVERAGE_ACCEPTED_FILE.read_text(encoding="utf-8").split()
+    except Exception:
+        return False
+    return now.strftime("%Y-%m") in months
+
+
+def budget_summary(cache, now, local_midnight=None, accepted=None):
+    """-> (lines, alarm). The Actions budget line(s) from the minutes cache.
+
+    Alarms when the last seven days' rate would use the allowance up before the month ends, or
+    when it is already used, unless the owner accepted this month's overage (accepted; read from
+    OVERAGE_ACCEPTED_FILE when None): then the line gives the projected cost and does not alarm.
+    local_midnight (aware) starts "today" for the Valc PR count."""
+    if accepted is None:
+        accepted = overage_accepted(now)
+    if not cache or not cache.get("runs"):
+        return (["Actions minutes: not tallied yet (a full `ship.py sync` builds it)."], False)
+    start, end = month_bounds(now)
+    if cache.get("month") != now.strftime("%Y-%m"):
+        return (["Actions minutes: the tally is for %s; the next full sync starts %s." % (
+            cache.get("month"), now.strftime("%Y-%m"))], False)
+    runs = list(cache["runs"].values())
+    billed = [r for r in runs if r.get("billed") is not None]
+    used = sum(r["billed"] for r in billed)
+    untallied = sum(1 for r in runs if r.get("billed") is None)
+    left = INCLUDED_MINUTES - used
+    days_left = max(0.01, (end - now).total_seconds() / 86400)
+    per_day = left / days_left
+    cutoff = max(start, datetime.fromtimestamp(now.timestamp() - 7 * 86400, timezone.utc))
+    window = max(0.01, (now - cutoff).total_seconds() / 86400)
+    recent = [r for r in billed if parse_iso(r["created"]) >= cutoff]
+    rate = sum(r["billed"] for r in recent) / window
+    is_valc_pr = lambda r: (r.get("repo"), r.get("workflow"), r.get("event")) == VALC_PR
+    other_rate = sum(r["billed"] for r in recent if not is_valc_pr(r)) / window
+    valc = [r["billed"] for r in billed if is_valc_pr(r) and r["billed"] > 0]
+    each = sum(valc) / len(valc) if valc else 0.0
+    midnight = local_midnight or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    today = sum(1 for r in runs if is_valc_pr(r) and parse_iso(r["created"]) >= midnight)
+
+    month = now.strftime("%b")
+    if accepted:
+        projected = used + rate * days_left
+        over = max(0.0, projected - INCLUDED_MINUTES)
+        first = ("Actions minutes (%s, overage accepted): %s of %s used; last 7 days %s/day, so about %s for the "
+                 "month%s." % (month, fmt_n(used), fmt_n(INCLUDED_MINUTES), fmt_n(rate), fmt_n(projected),
+                               ", about $%.2f past the included $18" % (over * LINUX_USD) if over else
+                               ", inside the allowance"))
+        lines = [first]
+        if each:
+            lines.append("Actions minutes: Valc PR builds today: %d, about %s min each (one PR per batch of rows, "
+                         "one push per PR)." % (today, fmt_n(each)))
+        return lines + _minutes_notes(cache, now, untallied), False
+    alarm = used > INCLUDED_MINUTES or rate > per_day
+    head = "!! ACTIONS MINUTES" if alarm else "Actions minutes"
+    if used > INCLUDED_MINUTES:
+        first = ("%s (%s): %s of %s used, past the allowance. Overage is billed at $0.006 a minute, or CI "
+                 "stops (and every ruleset blocks merges) if the spending limit is $0."
+                 % (head, month, fmt_n(used), fmt_n(INCLUDED_MINUTES)))
+    else:
+        first = ("%s (%s): %s of %s used; %s left = %s/day for %.1f days. Last 7 days: %s/day"
+                 % (head, month, fmt_n(used), fmt_n(INCLUDED_MINUTES), fmt_n(left), fmt_n(per_day), days_left,
+                    fmt_n(rate)))
+        if rate > per_day and rate > 0:
+            out = datetime.fromtimestamp(now.timestamp() + left / rate * 86400, timezone.utc)
+            first += ", which uses it up about %s" % out.strftime("%b %d").replace(" 0", " ")
+        first += "."
+    lines = [first]
+    if each:
+        allow = max(0.0, per_day - other_rate) / each
+        lines.append("Actions minutes: Valc PR builds today: %d. Each costs about %s min, so the rest of the month "
+                     "allows about %s a day (one PR per batch of rows, one push per PR)."
+                     % (today, fmt_n(each), fmt_n(math.floor(allow))))
+    return lines + _minutes_notes(cache, now, untallied), alarm
+
+
+def _minutes_notes(cache, now, untallied):
+    notes = []
+    if untallied:
+        notes.append("%d run(s) not tallied yet" % untallied)
+    try:
+        age = int((now - parse_iso(cache["listed_at"])).total_seconds() // 60)
+        if age >= MINUTES_STALE_MINUTES:
+            notes.append("tally is %d min old" % age)
+    except Exception:
+        notes.append("tally age unknown")
+    for e in cache.get("errors") or []:
+        notes.append("read error: %s" % e)
+    return ["Actions minutes: (%s)" % "; ".join(notes)] if notes else []
+
+
+def fmt_n(n):
+    return "{:,}".format(int(round(n)))
+
+
 # --------------------------------------------------------------------------- GitHub reads
 
 def required_checks(repo):
@@ -445,6 +598,10 @@ def cmd_ship(args):
     if dirty:
         say("Note: these tracked changes are NOT committed and will not ship:\n  " +
             dirty.replace("\n", "\n  "))
+
+    if repo in PRIVATE_REPOS:
+        # The budget line where the decision to open one more PR build is made. Cache only: never waits.
+        say("\n".join(budget_summary(load_minutes(), now_utc())[0]))
 
     if repo == "RapidReconciler-UI":
         bodies = git_out(path, "log", "origin/main..HEAD", "--format=%B") or ""
@@ -704,6 +861,12 @@ def sync(only=None, dry_run=False, quiet=False):
                     log.append("    %s: %s" % (label, item))
         if not quiet:
             say("\n".join(log))
+        if not dry_run and not only:
+            # The Actions budget line's data. Never allowed to fail the sync itself.
+            try:
+                refresh_minutes()
+            except Exception as e:
+                log.append("  actions-minutes: ERROR %s" % e)
         if not dry_run:
             append_log(log)
             # A one-repo run (after a ship) merges into the last full state rather than replacing it.
@@ -725,10 +888,100 @@ def load_state():
         return None
 
 
+# --------------------------------------------------------------------------- Actions minutes tally
+
+def gh_lines(path, jq, timeout=120):
+    """`gh api --paginate PATH -q JQ` where JQ emits one compact JSON object per line -> (list, error)."""
+    rc, out, err = gh("api", "--paginate", path, "-q", jq, timeout=timeout)
+    if rc != 0:
+        return None, first_line(err or out) or "gh exit %d" % rc
+    try:
+        return [json.loads(l) for l in out.splitlines() if l.strip()], None
+    except json.JSONDecodeError as e:
+        return None, "unparseable JSON from gh: %s" % e
+
+
+def list_month_runs(repo, month_start):
+    return gh_lines("repos/%s/%s/actions/runs?created=%%3E%%3D%s&per_page=100"
+                    % (OWNER, repo, month_start.strftime("%Y-%m-%d")),
+                    ".workflow_runs[] | {id, name, event, created_at, run_attempt, status}")
+
+
+def run_billed(repo, run_id):
+    jobs, err = gh_lines("repos/%s/%s/actions/runs/%s/jobs?filter=all&per_page=100" % (OWNER, repo, run_id),
+                         ".jobs[] | {started_at, completed_at, labels, steps: (.steps | length)}")
+    if err:
+        return None, err
+    return sum(job_billed(j) for j in jobs), None
+
+
+def load_minutes():
+    try:
+        return json.loads(MINUTES_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def refresh_minutes(force=False, time_box=MINUTES_TIME_BOX):
+    """Bring _ship/actions-minutes.json up to date: list the month's runs in each private repo, then bill
+    the completed ones not billed yet (or re-run since), oldest first, until time_box seconds pass. What
+    is left is picked up by the next pass and shown as 'not tallied yet' meanwhile."""
+    now = now_utc()
+    start, _ = month_bounds(now)
+    cache = load_minutes()
+    if not cache or cache.get("month") != now.strftime("%Y-%m"):
+        cache = {"month": now.strftime("%Y-%m"), "runs": {}}
+    try:
+        if not force and (now - parse_iso(cache["listed_at"])).total_seconds() < MINUTES_REFRESH_MINUTES * 60:
+            return cache
+    except Exception:
+        pass
+    t0 = time.monotonic()
+    errors, todo = [], []
+    for repo in PRIVATE_REPOS:
+        listed, err = list_month_runs(repo, start)
+        if err:
+            errors.append("%s: %s" % (repo, err))
+            continue
+        for x in listed:
+            key = "%s/%s" % (repo, x["id"])
+            r = cache["runs"].get(key) or {"billed": None}
+            if r.get("attempt") != x.get("run_attempt"):
+                r["billed"] = None    # a re-run adds jobs: bill the run again
+            r.update({"repo": repo, "workflow": x.get("name"), "event": x.get("event"),
+                      "created": x.get("created_at"), "attempt": x.get("run_attempt"), "status": x.get("status")})
+            cache["runs"][key] = r
+            if r["billed"] is None and r["status"] == "completed":
+                todo.append((r["created"], repo, x["id"], key))
+    for _created, repo, run_id, key in sorted(todo):
+        if time.monotonic() - t0 > time_box:
+            break
+        billed, err = run_billed(repo, run_id)
+        if err:
+            errors.append("%s run %s: %s" % (repo, run_id, err))
+            break
+        cache["runs"][key]["billed"] = billed
+    cache["listed_at"] = now.isoformat()
+    cache["errors"] = errors
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = MINUTES_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache, indent=0), encoding="utf-8")
+    os.replace(str(tmp), str(MINUTES_FILE))
+    return cache
+
+
 def cmd_status(_args):
-    lines, _alarm = render_status(load_state(), now_utc())
+    now = now_utc()
+    lines, _alarm = render_status(load_state(), now)
+    lines += budget_summary(load_minutes(), now)[0]
     say("\n".join(lines))
     return 0   # a SessionStart hook must not fail; the !! line is the signal
+
+
+def cmd_minutes(args):
+    cache = refresh_minutes(force=args.refresh) if args.refresh else load_minutes()
+    say("\n".join(budget_summary(cache, now_utc())[0]))
+    return 0
 
 
 def cmd_install_task(_args):
@@ -828,6 +1081,75 @@ def self_test():
     lines, _ = render_status({"last_run": iso(2), "repos": {"X": {"worktrees": ["w1", "w2"]}}}, now)
     check("archivable worktrees counted", any("2 worktree(s)" in l for l in lines), True)
 
+    # --- Actions minutes: billing one job
+    J = lambda secs, labels=("ubuntu-latest",), steps=5: {
+        "started_at": "2026-12-18T10:00:00Z",
+        "completed_at": datetime.fromtimestamp(parse_iso("2026-12-18T10:00:00Z").timestamp() + secs,
+                                               timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "labels": list(labels), "steps": steps}
+    check("linux 61 s bills 2 minutes (rounded up per job)", job_billed(J(61)), 2)
+    check("linux 8 s bills 1 minute", job_billed(J(8)), 1)
+    check("windows 30 s bills one Windows minute, $0.010/$0.006", round(job_billed(J(30, ["windows-latest"])), 3),
+          round(10 / 6, 3))
+    check("self-hosted is free", job_billed(J(600, ["self-hosted", "dev-box"])), 0.0)
+    check("zero-step job (billing refusal) is free", job_billed(J(30, steps=0)), 0.0)
+    check("never-started job is free", job_billed({"started_at": None, "completed_at": None, "steps": 0}), 0.0)
+
+    # --- Actions minutes: the budget line. 18 Dec 12:00 UTC, 13.5 days left in December.
+    t = parse_iso("2026-12-18T12:00:00Z")
+    mid = parse_iso("2026-12-18T00:00:00Z")
+    def cache_of(per_day_valc, per_day_other, days=17):
+        runs = {}
+        for d in range(days):
+            day = "2026-12-%02dT09:00:00Z" % (d + 1)
+            runs["v%d" % d] = {"repo": VALC_PR[0], "workflow": VALC_PR[1], "event": VALC_PR[2],
+                               "created": day, "billed": per_day_valc}
+            runs["o%d" % d] = {"repo": "RapidReconciler-DB", "workflow": "x", "event": "push",
+                               "created": day, "billed": per_day_other}
+        runs["today"] = {"repo": VALC_PR[0], "workflow": VALC_PR[1], "event": VALC_PR[2],
+                         "created": "2026-12-18T08:00:00Z", "billed": None, "status": "in_progress"}
+        return {"month": "2026-12", "listed_at": "2026-12-18T11:55:00Z", "runs": runs}
+    lines, alarm = budget_summary(cache_of(50, 10), t, mid, accepted=False)          # 1,020 used, 60/day: on course
+    check("on course: no alarm", alarm, False)
+    check("on course: used and left stated", "1,020 of 3,000 used; 1,980 left" in lines[0], True)
+    check("on course: Valc PR builds today counted (an in-progress run counts)", "builds today: 1." in lines[1], True)
+    check("on course: untallied run noted", any("1 run(s) not tallied yet" in l for l in lines), True)
+    lines, alarm = budget_summary(cache_of(120, 20), t, mid, accepted=False)         # 2,380 used, 140/day: runs out early
+    check("over pace: alarms", (alarm, lines[0].startswith("!! ACTIONS MINUTES")), (True, True))
+    # 620 left at 120/day (the last 7 days hold 6 of the synthetic days) = 5.2 days after 18 Dec noon.
+    check("over pace: names the run-out day", "uses it up about Dec 23" in lines[0], True)
+    check("over pace: allows fewer Valc builds a day", "allows about 0 a day" in lines[1], True)
+    lines, alarm = budget_summary(cache_of(170, 20), t, mid, accepted=False)         # 3,230 used: past it
+    check("past the allowance: alarms and says so", (alarm, "past the allowance" in lines[0]), (True, True))
+    check("no tally yet is a line, not an alarm", budget_summary(None, t, accepted=False)[1], False)
+    check("last month's tally is not read as this month's",
+          "tally is for 2026-11" in budget_summary(dict(cache_of(1, 1), month="2026-11"), t, accepted=False)[0][0], True)
+    # Overage accepted (owner 2026-12-18): 2,380 used + 120/day x 13.5 days = 4,000, 1,000 past = $6.00.
+    lines, alarm = budget_summary(cache_of(120, 20), t, mid, accepted=True)
+    check("accepted: over pace is not an alarm", (alarm, lines[0].startswith("!!")), (False, False))
+    check("accepted: says so and gives the projected cost",
+          ("overage accepted" in lines[0], "about 4,000 for the month" in lines[0], "about $6.00 past" in lines[0]),
+          (True, True, True))
+    check("accepted: no daily Valc allowance offered", "allows about" in " ".join(lines), False)
+    check("accepted, on course: inside the allowance",
+          "inside the allowance" in budget_summary(cache_of(50, 10), t, mid, accepted=True)[0][0], True)
+    global OVERAGE_ACCEPTED_FILE
+    real = OVERAGE_ACCEPTED_FILE
+    fd, tmp = tempfile.mkstemp(suffix=".txt")
+    os.close(fd)
+    try:
+        OVERAGE_ACCEPTED_FILE = Path(tmp)
+        Path(tmp).write_text("2026-11\n2026-12\n", encoding="utf-8")
+        check("accepted file: a listed month is accepted", overage_accepted(t), True)
+        check("accepted file: an unlisted month is not",
+              overage_accepted(parse_iso("2027-01-02T00:00:00Z")), False)
+        check("accepted file: read when accepted is not given", budget_summary(cache_of(120, 20), t, mid)[1], False)
+        OVERAGE_ACCEPTED_FILE = Path(tmp + ".missing")
+        check("accepted file: missing means not accepted", overage_accepted(t), False)
+    finally:
+        OVERAGE_ACCEPTED_FILE = real
+        os.unlink(tmp)
+
     # --- live, read-only: the real API shapes these functions parse (a zero is not a result).
     # CI runs --self-test --offline: the runner has no gh at the dev box's path.
     if "--offline" in sys.argv:
@@ -846,6 +1168,12 @@ def self_test():
             check("live: and they read as passed", verdict(runs)[0], "pass")
     allowed, err = auto_merge_allowed("RapidReconciler-UI")
     check("live: allow_auto_merge readable", (err, isinstance(allowed, bool)), (None, True))
+    vruns, err = list_month_runs("RapidReconciler-Valc", month_bounds(now)[0])
+    check("live: Valc has Actions runs this month", (err, bool(vruns)), (None, True))
+    done = [x for x in (vruns or []) if x.get("status") == "completed"]
+    if done:
+        billed, err = run_billed("RapidReconciler-Valc", done[0]["id"])
+        check("live: a completed Valc run bills from its jobs", (err, billed is not None), (None, True))
 
     print("\n" + ("SELF-TEST PASSED" if not fails else "%d SELF-TEST FAILURE(S)" % len(fails)))
     return 1 if fails else 0
@@ -873,12 +1201,16 @@ def main(argv):
     y.add_argument("--dry-run", action="store_true")
     y.add_argument("--quiet", action="store_true")
     sub.add_parser("status")
+    m = sub.add_parser("minutes")
+    m.add_argument("--refresh", action="store_true")
     sub.add_parser("install-task")
     a = ap.parse_args(argv)
     if a.cmd == "sync":
         return sync(only=a.repo, dry_run=a.dry_run, quiet=a.quiet)
     if a.cmd == "status":
         return cmd_status(a)
+    if a.cmd == "minutes":
+        return cmd_minutes(a)
     if a.cmd == "install-task":
         return cmd_install_task(a)
     return cmd_ship(a)
