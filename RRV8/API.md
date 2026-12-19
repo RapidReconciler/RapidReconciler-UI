@@ -77,9 +77,14 @@ for the agent-side reason this is the way it is.
   on a Dev or Prod VALC writes none), never null or `""`. Read through
   `RRDB.category()`, from the active entry, never looked up by name.
   `RRTESTDATA` (config.js) marks every page when it is present and not
-  `PROD`: an amber strip reading exactly `Test data: <dbs[i].n>` first in
-  `<body>`, and `[TEST] ` before the tab title (owner's wording,
-  2026-12-17). `PROD` and an absent category show nothing. Like the
+  `PROD`: a strip reading exactly `Test data: <dbs[i].n>` first in
+  `<body>` (owner's wording, 2026-12-17), and the category in brackets
+  before the tab title, `[DEV] `, `[QA] `, `[TEST] ` and so on (UI-279,
+  2026-12-19). The strip wears VALC's sidebar colour for the environment
+  the category names: `DEV` the Dev navy `#3d4f66`, `QA` and `TEST` the
+  QA blue `#1e4fa3`, and `TR` and `INACTIVE`, which name no VALC
+  environment, amber `#b45309`. `PROD` and an absent category show
+  nothing. Like the
   rest of the token it is as fresh as the sign-in, so a category changed
   in VALC shows at the next sign-in.
 - `dbs[i].i` &mdash; allowed companies (Inventory). Drives the
