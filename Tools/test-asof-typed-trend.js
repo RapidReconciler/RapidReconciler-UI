@@ -95,9 +95,12 @@ function load(page) {
         return st.historyFails ? Promise.reject(new Error('503')) : Promise.resolve({ points: POINTS });
       }
       if (area === 'inventory/reconciliation/value-bridge') { st.calls.bridge++; return Promise.resolve({ periods: BRIDGE }); }
-      if (area.indexOf('api/v1/ai/explain') === 0) { st.prompts.push(opts.body.prompt); return Promise.resolve({ text: 'answer' }); }
+      // UI-280: no AI route here. The AI call goes through the page's one gate below; a direct POST is a regression.
       return Promise.reject(new Error('unexpected route ' + area));
     },
+    // UI-280: the page's gate (RRV8.aiGate in ai-gate.js, whose own suites test it). Records what asofAsk sends.
+    _asofGate: { text: (prompt) => { st.prompts.push(prompt); return Promise.resolve('answer'); }, offWhy: () => ({ why: 'off' }) },
+    ASOF_GATE_MISSING: 'the gate did not load',
   };
   vm.createContext(sb);
   // UI-255: asofAsk also keeps the AI Assistant page's samples through asofKeepSample.

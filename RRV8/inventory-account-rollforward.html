@@ -45,6 +45,7 @@
 <link href="admin-chrome.css" rel="stylesheet">
 <link href="../Tools/help-sidebar.css" rel="stylesheet">
 <script src="config.js"></script>
+<script src="ai-gate.js"></script>
 <script src="export-guard.js"></script>
 <script defer src="../Tools/help-sidebar.js"></script>
 <!-- xlsx-js-style: SheetJS fork with cell styling (the community xlsx build can't
@@ -934,30 +935,16 @@
       .then(function(j){ return (j&&j.maxLevel)||'off'; })
       .catch(function(){ return 'off'; });
   }
-  // ai/explain: send ONLY {system, prompt} — the same shape Home's working
-  // day-brief uses. Sending a `level` field 403s (the gateway rejects it); the
-  // client's entitled tier is enforced server-side from the JWT, not the body.
-  // Server-side grounding still applies; `system` (our roll-forward grounding) is
-  // accepted (verified 200).
+  // UI-280: the brief goes through the one AI gate (ai-gate.js), so its health check, its Off states and their
+  // sentences are the ones every page shows. The gate talks to VALC itself (this page has no rrFetch), with the
+  // same token, the same declared feature, database and level, and a client-side stop like the 45 s one this
+  // page had. `system` (the roll-forward grounding) rides as before. Resolves the text; rejects with the gate's
+  // sentence on `err.aiWhy` and its reason on `err.aiReason`.
+  var _gate = (window.RRV8 && RRV8.aiGate) ? RRV8.aiGate({ activeDb: function(){ return (window.RRDB && RRDB.active) ? RRDB.active() : null; }, level: function(){ return effTier(); } }) : null;
+  if (!_gate) console.error('[rollforward] RRV8.aiGate is missing: ai-gate.js did not load.');
   function aiExplain(system, prompt, ctx){
-    var t=aiTok();
-    // Client-side timeout so a hung gateway/model call rejects rather than spinning.
-    var ctrl=('AbortController' in window)?new AbortController():null;
-    var timer=ctrl?setTimeout(function(){ ctrl.abort(); }, 45000):null;
-    // VLC-186: declare the tier the prompt was masked with; VALC refuses one above the plan, and its
-    // sentence reaches the page through RRDB.responseError (UI-212) instead of a bare "HTTP 403".
-    var _rfUrl='/api/v1/ai/explain'+(ctx?('?ctx='+ctx):'');
-    return window.RRDB.valcFetch(_rfUrl,{method:'POST',
-        headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json','Accept':'application/json'},
-        // VLC-234: the feature and database come from RRAI.declare(), the one producer of those fields.
-        body:JSON.stringify(Object.assign(window.RRAI && RRAI.declare ? RRAI.declare('summaries') : {},
-                                          {system:system, prompt:prompt, level:effTier()})),
-        signal:ctrl?ctrl.signal:undefined})
-      .then(function(r){ if(timer) clearTimeout(timer);
-        if(!r.ok) return window.RRDB.responseError(r,_rfUrl).then(function(err){ throw err; });
-        return r.json(); })
-      .then(function(j){ return (j&&j.text)?String(j.text).trim():''; })
-      .catch(function(e){ if(timer) clearTimeout(timer); throw (e&&e.name==='AbortError')?new Error('the assistant timed out'):e; });
+    if (!_gate) return Promise.reject(new Error('ai-gate.js did not load'));
+    return _gate.text(prompt, { feature: 'summaries', system: system, ctx: ctx });
   }
   function aiScopeKey(){ return effTier()+'|'+state.company+'|'+DATA.filter(rowMatchesCo).length; }
   // Grounded prompt for the brief — the ONLY facts the model may use are the real
@@ -1013,13 +1000,10 @@
     var sum=breakSummary();
     // VLC-234: Off sends nothing and says why (ruling 2026-09-15: stay visible, say why). Before this the brief had
     // no Off guard at all and called out at every level.
+    // UI-280: the sentence is the gate's (ai-gate.js offWhy), the one producer for the three Off facts.
     if(effTier()==='off'){
       body.classList.remove('is-thinking');
-      body.textContent = (window.RRAI && RRAI.plan && RRAI.plan()==='off')
-        ? 'The AI assistant is not part of this RapidReconciler plan. To add it, contact rrsupport@getgsi.com.'
-        : (window.RRAI && RRAI.featureOff && RRAI.featureOff('summaries'))
-          ? RRAI.FEATURE_NAMES.summaries + ' is turned off for this database. A RapidReconciler administrator can turn it on in AI Assistant.'
-          : 'AI is switched off for this session.';
+      body.textContent = _gate ? _gate.offWhy('summaries').why : '';
       _briefKey=null;
       return;
     }
@@ -1034,9 +1018,11 @@
       body.classList.remove('is-thinking');
       body.textContent=text||'';   // empty reply → empty band (no fallback)
       if(text && window.RRAI && RRAI.showSent) RRAI.showSent(body, _rfPrompt);
-    }).catch(function(){
+    }).catch(function(err){
       body.classList.remove('is-thinking');
-      body.textContent='';         // failure → empty band (owner decision; no fallback)
+      // A failure leaves the band empty (owner decision; no fallback). UI-280: a state the gate names (an Off fact,
+      // or AI not switched on for this installation) is not a failure, so its sentence shows, as on every page.
+      body.textContent=(err && err.aiReason && err.aiReason!=='error') ? err.aiWhy : '';
       _briefKey=null;              // let a tier change / reload retry
     });
   }

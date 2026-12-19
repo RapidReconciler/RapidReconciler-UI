@@ -27,6 +27,7 @@
 <link href="fonts/fonts.css" rel="stylesheet">
 <link href="sidebar.css" rel="stylesheet">
 <script src="config.js"></script>
+<script src="ai-gate.js"></script>
 <script src="export-guard.js"></script>
 <script src="sidebar.js"></script>
 <script src="vendor/xlsx.full.min.js" defer></script>
@@ -2665,12 +2666,17 @@
     let _co = '', _per = '';
     try { _co = _ensureSolo() || ''; } catch (_) {}
     _per = (_data && _data._meta && _data._meta.period) || '';
-    const _u = 'api/v1/ai/explain' + (window.RRV8 && RRV8.aiCtx ? ('?ctx=' + RRV8.aiCtx('asof', _co, _per)) : '');
-    // VLC-186: the tier it was masked with. VLC-234: plus the feature and database, from RRAI.declare().
-    const body = Object.assign(window.RRAI && RRAI.declare ? RRAI.declare(feature) : {}, { prompt, level: asofEffTier(feature) });
-    return rrFetch(_u, { method: 'POST', body: body })
-      .then(r => (r && r.text) ? String(r.text).trim() : '');
+    // UI-280: through the one AI gate (ai-gate.js): it declares the feature, database and level (VLC-186, VLC-234),
+    // checks AI is switched on for the installation, and rejects with the gate's sentence on `err.aiWhy`.
+    if (!_asofGate) { const e = new Error(ASOF_GATE_MISSING); e.aiWhy = ASOF_GATE_MISSING; return Promise.reject(e); }
+    return _asofGate.text(prompt, { feature: feature, ctx: window.RRV8 && RRV8.aiCtx ? RRV8.aiCtx('asof', _co, _per) : '' });
   }
+  // UI-280: the gate talks to VALC itself (no `fetch` passed), with the level this page masked with, asofEffTier.
+  const _asofGate = (window.RRV8 && RRV8.aiGate)
+    ? RRV8.aiGate({ activeDb: () => (window.RRDB && RRDB.active) ? RRDB.active() : null, level: (f) => asofEffTier(f) })
+    : null;
+  if (!_asofGate) console.error('[asof] RRV8.aiGate is missing: ai-gate.js did not load. The AI answers say so on the page.');
+  const ASOF_GATE_MISSING = 'The AI assistant did not load on this page. Reload the page; if this persists, contact rrsupport@getgsi.com.';
   // The "How are we trending?" prompt. Pure (reads only its arguments and the page's
   // formatters) so Tools/test-asof-trend-bridge.js can build it from fixed inputs.
   //   hist    loadAsOfPeriodHistory():  [{period, value}]
@@ -2764,10 +2770,9 @@
     if (asofEffTier('ask') === 'off') {
       asofAnswer(kind === 'calc'
         ? 'Perpetual inventory is first seeded at go-live from each item’s on-hand quantity and unit cost, then maintained as a running total transaction by transaction — every receipt, issue, adjustment, and transfer updates the on-hand value immediately.'
-        // VLC-234: an administrator's Off says so and where it is changed; the plan's Off keeps its sentence.
-        : (window.RRAI && RRAI.featureOff && RRAI.featureOff('ask'))
-          ? RRAI.FEATURE_NAMES.ask + ' is turned off for this database. A RapidReconciler administrator can turn it on in AI Assistant.'
-          : 'AI is turned off in this plan.', false);
+        // UI-280: every Off fact in the gate's words (ai-gate.js offWhy), the one producer every page uses. This
+        // read 'AI is turned off in this plan.' for the browser's own switch too, which is not the plan.
+        : (_asofGate ? _asofGate.offWhy('ask').why : ASOF_GATE_MISSING), false);
       return;
     }
     _asofAiBusy = true;
@@ -2804,11 +2809,12 @@
       });
     }
     run.then(txt => {
-      asofAnswer(txt || 'No response — the AI service may be unavailable.', false);
+      asofAnswer(txt, false);
       if (txt && _asofSentPrompt && window.RRAI && RRAI.showSent) RRAI.showSent(document.getElementById('asof-ai-answer'), _asofSentPrompt);
     }).catch(err => {
-      // VLC-183: a slow answer says so; anything else keeps the old wording.
-      asofAnswer((window.RRV8 && RRV8.aiTimeout && RRV8.aiTimeout(err)) || (window.RRV8 && RRV8.aiRefusal && RRV8.aiRefusal(err))
+      // UI-280: the gate's sentence (Off, not configured, timeout, refusal, empty answer) first. A failure the gate
+      // never saw (the history read, say) still gets VLC-183's timeout and VLC-186's refusal sentences, then the old wording.
+      asofAnswer((err && err.aiWhy) || (window.RRV8 && RRV8.aiTimeout && RRV8.aiTimeout(err)) || (window.RRV8 && RRV8.aiRefusal && RRV8.aiRefusal(err))
         || 'Could not reach the AI service. Try again in a moment.', false);
     }).then(() => { _asofAiBusy = false; });
   }
@@ -3026,13 +3032,11 @@ function updateLotDetailPill() {
     let _optCo = '', _optPer = '';
     try { _optCo = _ensureSolo() || ''; } catch (_) {}
     _optPer = (_data && _data._meta && _data._meta.period) || '';
-    const _optUrl = 'api/v1/ai/explain' + (window.RRV8 && RRV8.aiCtx ? ('?ctx=' + RRV8.aiCtx('asof', _optCo, _optPer)) : '');
-    const _asofOptAi = (window.RRAI && RRAI.get && RRAI.get('drafting') === 'off')
-      ? Promise.resolve({ text: '' })
-      : rrFetch(_optUrl, { method: 'POST',   // VLC-186 level; VLC-234 feature + database
-          body: Object.assign(window.RRAI && RRAI.declare ? RRAI.declare('drafting') : {}, { prompt, level: asofEffTier('drafting') }) });
-    _asofOptAi.then(r => {
-      const txt = (r && r.text) ? String(r.text).trim() : '';
+    // UI-280: through the one AI gate, like Ask above. Any refusal falls back to the deterministic cutoff below.
+    const _asofOptAi = _asofGate
+      ? _asofGate.text(prompt, { feature: 'drafting', ctx: window.RRV8 && RRV8.aiCtx ? RRV8.aiCtx('asof', _optCo, _optPer) : '' })
+      : Promise.reject(new Error(ASOF_GATE_MISSING));
+    _asofOptAi.then(txt => {
       const m = txt.match(/TARGET:\s*\$?\s*([\d.]+)/i);
       if (m) { const tt = Number(m[1]); if (Number.isFinite(tt) && tt >= 0) { _state.residualTarget = tt; saveResidualTarget(); } }
       renderAll();

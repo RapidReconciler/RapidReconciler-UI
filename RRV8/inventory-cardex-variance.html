@@ -34,6 +34,7 @@
 <link href="fonts/fonts.css" rel="stylesheet">
 <link href="../Tools/howto.css" rel="stylesheet">
 <script src="config.js"></script>
+<script src="ai-gate.js"></script>
 <link href="ai-docs.css" rel="stylesheet">
 <script src="ai-docs.js"></script>
 <script src="export-guard.js"></script>
@@ -1088,18 +1089,15 @@
   // ---- cardex-sync AI cards (Root cause frames the JDE validation · Suggested sync drafts the tie-to-JDE) ----
   // AI routes to VALC (api/v1/ai/explain), not the data-services agent. Same
   // token the page already holds; returns { text }.
+  // UI-280: through the one AI gate (ai-gate.js), which talks to VALC itself with this page's token, declares the
+  // feature, database and level (Investigate is Explain a finding, VLC-234), and words every Off state, a missing
+  // AI configuration, a timeout and a plan refusal the way every page does. Resolves { text } as before; a refusal
+  // rejects with the gate's sentence as the Error's message, which the caller already shows.
+  var _gate = (window.RRV8 && RRV8.aiGate) ? RRV8.aiGate({ activeDb: function(){ return (window.RRDB && RRDB.active) ? RRDB.active() : null; } }) : null;
+  if(!_gate) console.error('[cardex-variance] RRV8.aiGate is missing: ai-gate.js did not load.');
   function aiExplain(prompt){
-    var h={ 'Content-Type':'application/json;charset=UTF-8', 'Accept':'application/json' };
-    var t=token(); if(t) h['Authorization']='Bearer '+t;
-    // One VALC path (config.js RRDB.valcFetch): it rejects with the named gap
-    // when this installation has no VALC address, instead of calling loopback.
-    // VLC-186: declare the tier the callers masked with (they read RRAI.get() just before this);
-    // VALC refuses one above the plan, and its sentence comes back through RRDB.responseError.
-    // VLC-234: Investigate is Explain a finding; the feature and database come from RRAI.declare().
-    var level=(window.RRAI && RRAI.get('explain'))||'full';
-    var payload=Object.assign(window.RRAI && RRAI.declare ? RRAI.declare('explain') : {}, { prompt:prompt, level:level });
-    return window.RRDB.valcFetch('/api/v1/ai/explain',{ method:'POST', headers:h, body:JSON.stringify(payload) })
-      .then(function(r){ if(!r.ok) return window.RRDB.responseError(r,'/api/v1/ai/explain').then(function(err){ throw err; }); return r.json(); });
+    if(!_gate) return Promise.reject(new Error('the AI assistant did not load on this page; reload it'));
+    return _gate.text(prompt, { feature:'explain' }).then(function(t){ return { text:t }; });
   }
   var _cxAgg=null, _cxCauseGen=0;
   // Aggregate the focused item's variance into one shape + a sync target lot.
@@ -1170,12 +1168,10 @@
     var tier=(window.RRAI && RRAI.get('explain'))||'full';   // VLC-234: Explain a finding's level
     if(tier==='off'){
       body.hidden=false;
-      // VLC-186: an Off PLAN cannot be turned on from here, so it says who can. VLC-234: nor can an administrator's Off.
-      body.innerHTML='<div class="cxv-aicard-note">'+((window.RRAI && RRAI.plan && RRAI.plan()==='off')
-        ? 'The AI assistant is not part of this RapidReconciler plan (to add it, contact rrsupport@getgsi.com). The tie-out check and the JDE validation step still stand.'
-        : (window.RRAI && RRAI.featureOff && RRAI.featureOff('explain'))
-          ? RRAI.FEATURE_NAMES.explain + ' is turned off for this database (a RapidReconciler administrator can turn it on in AI Assistant). The tie-out check and the JDE validation step still stand.'
-          : 'AI is off — the tie-out check and the JDE validation step still stand. Turn AI on for the likely-cause read.')+'</div>';
+      // VLC-186 / VLC-234: each Off fact says who can change it. UI-280: in the gate's words (ai-gate.js offWhy),
+      // the one producer every page uses, followed by what still stands on this page.
+      body.innerHTML='<div class="cxv-aicard-note">'+esc(_gate ? _gate.offWhy('explain').why : '')
+        +' The tie-out check and the JDE validation step still stand.</div>';
       return;
     }
     var prompt=_cxPrompt(a, tier);
