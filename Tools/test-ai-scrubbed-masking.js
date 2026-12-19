@@ -107,9 +107,12 @@ function loadAsof(page, tier, cfg) {
         return Promise.resolve({ periods: [{ period: '2025-08-28', change: 88903.57, volume: 120000, cost: -31096.43,
           other: 0, topVolume: [{ itemNumber: ITEM, branch: BRANCH, amount: 374540.49 }], topCost: [] }] });
       }
-      if (area.indexOf('api/v1/ai/explain') === 0) { st.prompts.push(opts.body.prompt); return Promise.resolve({ text: 'ok' }); }
+      // UI-280: no AI route here. As Of's AI call goes through its one gate below; a direct POST is a regression.
       return Promise.reject(new Error('unexpected route ' + area));
     },
+    // UI-280: the page's gate (RRV8.aiGate in ai-gate.js, whose own suites test it). Records the whole prompt sent.
+    _asofGate: { text: (prompt) => { st.prompts.push(prompt); return Promise.resolve('ok'); }, offWhy: () => ({ why: 'off' }) },
+    ASOF_GATE_MISSING: 'the gate did not load',
   };
   vm.createContext(sb);
   vm.runInContext(rraiSource(cfg || CONFIG), sb, { filename: 'config.js:RRAI' });

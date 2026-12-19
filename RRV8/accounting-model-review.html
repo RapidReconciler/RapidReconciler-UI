@@ -56,6 +56,7 @@
 <link href="admin-chrome.css" rel="stylesheet">
 <link href="../Tools/help-sidebar.css" rel="stylesheet">
 <script src="config.js"></script>
+<script src="ai-gate.js"></script>
 <!-- SheetJS (xlsx-js-style): the community build ignores cell styling, so the
      audit-quality template needs this fork. Feeds ../Tools/audit-workbook.js. -->
 <script src="vendor/xlsx-js-style.min.js" defer></script>
@@ -765,13 +766,16 @@
   // carries no "Question:" line anywhere, so without it every call here keys as
   // 'tier=na|q=(briefing)' — the same signature home.html's per-company reads land
   // on, which means one recording position answers for all of them.
+  // UI-280: through the one AI gate (ai-gate.js), so the health check, the Off states and their sentences are the
+  // ones every page shows. No `fetch` is passed: this page's rrFetch drops `opts.query`, and the gate's health
+  // call needs its database query, so the gate talks to VALC itself. Resolves the text; rejects with the gate's
+  // sentence on `err.aiWhy`.
+  var _gate = (window.RRV8 && RRV8.aiGate) ? RRV8.aiGate({ activeDb: activeDb }) : null;
+  if (!_gate) console.error('[model-review] RRV8.aiGate is missing: ai-gate.js did not load. The AI read says so on the page.');
+  var GATE_MISSING = 'The AI assistant did not load on this page. Reload the page; if this persists, contact rrsupport@getgsi.com.';
   function _aiExplain(prompt, ctx) {
-    var url = 'api/v1/ai/explain' + (ctx ? ('?ctx=' + ctx) : '');
-    // VLC-186: declare the tier the prompt was masked with; VALC refuses one above the plan.
-    // VLC-234: the feature and database come from RRAI.declare(), the one producer of those fields.
-    var body = Object.assign(window.RRAI && RRAI.declare ? RRAI.declare('explain') : {}, { prompt: prompt, level: _aiTier() });
-    return rrFetch(url, { method: 'POST', body: body })
-      .then(function (r) { return (r && r.text) ? String(r.text).trim() : ''; });
+    if (!_gate) { var e = new Error(GATE_MISSING); e.aiWhy = GATE_MISSING; return Promise.reject(e); }
+    return _gate.text(prompt, { feature: 'explain', ctx: ctx });
   }
 
   // The verdict banner + AI band. CLEAN (no excluded classes) is quiet/green with
@@ -950,12 +954,13 @@
     // different TASK block above, so one company yields three different answers.
     _aiExplain(prompt, (window.RRV8 && RRV8.aiCtx)
       ? RRV8.aiCtx('modelexcl-' + _aiTier(), _company, '') : '').then(function (txt) {
-      if (ans) ans.textContent = txt || 'No assessment came back — try again.';
+      if (ans) ans.textContent = txt;
       if (ans && txt && window.RRAI && RRAI.showSent) RRAI.showSent(ans, prompt);   // UI-255
     }).catch(function (err) {
-      // VLC-183: a slow answer says so; anything else keeps the old wording.
-      if (ans) ans.textContent = (window.RRV8 && RRV8.aiTimeout && RRV8.aiTimeout(err)) || (window.RRV8 && RRV8.aiRefusal && RRV8.aiRefusal(err))
-        || 'Could not reach AI just now. Try again in a moment.';
+      // UI-280: the gate's sentence (Off, not configured, timeout, refusal, empty answer); the old wording only for
+      // a failure the gate never saw.
+      if (ans) ans.textContent = (err && err.aiWhy) || (window.RRV8 && RRV8.aiTimeout && RRV8.aiTimeout(err))
+        || (window.RRV8 && RRV8.aiRefusal && RRV8.aiRefusal(err)) || 'Could not reach AI just now. Try again in a moment.';
     });
   }
 

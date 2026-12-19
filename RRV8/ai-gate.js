@@ -4,7 +4,8 @@
  *   <script src="ai-gate.js"></script>          NOT deferred: a page builds its gate at load
  *
  *   var gate = RRV8.aiGate({
- *     fetch:    rrFetch,          // the page's VALC-aware fetch: (area, opts) -> Promise
+ *     fetch:    rrFetch,          // optional: the page's VALC-aware fetch, (area, opts) -> Promise of JSON, which
+ *                                 // must carry opts.query. Omit it and the gate calls VALC itself (UI-280).
  *     activeDb: activeDb,         // () -> the active database claim object ({ n, uuid, ... })
  *     level:    _recsummaryLevel  // optional: (feature) -> tier; default RRAI.get(feature) || 'full'
  *   });
@@ -48,7 +49,40 @@
     // leave the `_aiExUrl` hand resolution matching nothing (A2b). Under this name the two calls below are
     // ordinary rrFetch sites: the health call resolves from its literal, the explain call from
     // `ai-gate.js::_aiExUrl` in Tools/v8-callsite-overrides.json.
-    function rrFetch(area, opts) { return env.fetch(area, opts); }
+    function rrFetch(area, opts) { return (typeof env.fetch === 'function') ? env.fetch(area, opts) : _valcJson(area, opts); }
+
+    // UI-280: the gate's own VALC transport, for a page that passes no `fetch`. Five pages called ai/explain through
+    // their own wrappers, and not every page's rrFetch carries `opts.query`: accounting-model-review.html's drops it.
+    // The health call below NEEDS its query, because VALC answers a health call with no database as maxLevel "off"
+    // (measured, inventory-account-rollforward.html's aiHealth comment), which would read as "AI is not in your plan"
+    // for a client whose plan is Full. So a page that has no fetch able to carry a query passes none, and the gate
+    // talks to VALC itself: the same token, the same RRDB.valcFetch base and gap, the same RRDB.responseError.
+    // A client-side stop at 75 s backs VALC's own bound (AiService.DEFAULT_TIMEOUT, 30 s plus one retry); it
+    // surfaces as a 504 so RRV8.aiTimeout words it like VALC's own.
+    var VALC_JSON_TIMEOUT_MS = 75000;
+    function _valcJson(area, opts) {
+      opts = opts || {};
+      var q = opts.query ? Object.keys(opts.query).map(function (k) {
+        return encodeURIComponent(k) + '=' + encodeURIComponent(opts.query[k]);
+      }).join('&') : '';
+      var path = String(area) + (q ? ((String(area).indexOf('?') >= 0 ? '&' : '?') + q) : '');
+      var h = { 'Accept': 'application/json' };
+      if (opts.body) h['Content-Type'] = 'application/json';
+      try { var t = localStorage.getItem('rrv8.token'); if (t) h['Authorization'] = 'Bearer ' + t; } catch (_) {}
+      var ctrl = ('AbortController' in window) ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, VALC_JSON_TIMEOUT_MS) : null;
+      return window.RRDB.valcFetch(path, { method: opts.method || 'GET', headers: h,
+          body: opts.body ? JSON.stringify(opts.body) : undefined, signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) {
+          if (timer) clearTimeout(timer);
+          if (!r.ok) return window.RRDB.responseError(r, path).then(function (e) { throw e; });
+          return r.json();
+        }, function (e) {
+          if (timer) clearTimeout(timer);
+          if (e && e.name === 'AbortError') { var to = new Error('The AI took too long to answer.'); to.status = 504; throw to; }
+          throw e;
+        });
+    }
 
     // The tier for a feature. Optional in env; the default is Home's _recsummaryLevel() behaviour:
     // RRAI.get(feature), else 'full' (with no RRAI at all, VALC still refuses anything above the feature's level).
@@ -198,6 +232,19 @@
       });
     }
 
+    // UI-280: explain() for a caller that wants the answer's text and handles failure in a .catch. Resolves the text;
+    // rejects with an Error whose message is the gate's sentence (`why`), and which carries `aiWhy` and `aiReason`,
+    // so every page shows the same off, not-configured, timeout and refusal sentences without a copy of its own.
+    function aiText(prompt, opts) {
+      return aiExplain(prompt, opts).then(function (r) {
+        if (r.ok) return r.text;
+        var e = new Error(r.why);
+        e.aiWhy = r.why;
+        e.aiReason = r.reason;
+        throw e;
+      });
+    }
+
     return {
       AI_OFF_WHERE: AI_OFF_WHERE,
       AI_NOT_IN_PLAN: AI_NOT_IN_PLAN,
@@ -206,7 +253,8 @@
       resetHealth: _aiHealthReset,
       featureOffSentence: aiFeatureOffSentence,
       offWhy: aiOffWhy,
-      explain: aiExplain
+      explain: aiExplain,
+      text: aiText
     };
   };
 })();

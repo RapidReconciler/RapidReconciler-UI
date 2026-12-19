@@ -24,6 +24,7 @@
      reconciliation page uses. Loaded sync so MODE is defined
      before the IIFE runs. -->
 <script src="config.js"></script>
+<script src="ai-gate.js"></script>
 <link href="ai-docs.css" rel="stylesheet">
 <script src="ai-docs.js"></script>
 <!-- One place an .xlsx export is allowed to fail. Every workbook this page
@@ -7901,6 +7902,15 @@
   // Full-tier narration: plain-analyst-English over the RESOLVED facts. Grounded
   // (it can't disagree with the deterministic answer); a bonus, so a failure is
   // silent — the deterministic diagnosis already stands on its own.
+  // UI-280: the page's one AI gate, built on first use so its health answer is shared by every narration.
+  var _txGateBuilt = null;
+  function _txAiGate() {
+    if (!_txGateBuilt && window.RRV8 && RRV8.aiGate) {
+      _txGateBuilt = RRV8.aiGate({ activeDb: function () { return (window.RRDB && RRDB.active) ? RRDB.active() : null; },
+                                   level: function () { return _txAiTier(); } });
+    }
+    return _txGateBuilt;
+  }
   function _txAnalyzeNarrate(co, per, leadLine, fixTxt, fp) {
     if (_txAnalyzeBusy) return;
     var gen = _txAnalyzeGen;
@@ -7928,12 +7938,13 @@
     // field, which VALC checks against the purchased plan (AiController.planRefusal).
     // VLC-188, measured 2026-10-31: this prompt carries the real company, and that is allowed, because it only
     // ever runs at Full (`wantAi = _txAiTier() === 'full'`, since 2026-07-06). Lower it and mask first.
-    var _ctxUrl = 'api/v1/ai/explain' + (window.RRV8 && RRV8.aiCtx ? ('?ctx=' + RRV8.aiCtx('txv', co, per)) : '');
-    // VLC-234: the feature and database come from RRAI.declare(), the one producer of those fields.
-    var _txBody = Object.assign(window.RRAI && RRAI.declare ? RRAI.declare('explain') : {}, { prompt: prompt, level: _txAiTier() });
-    rrFetch(_ctxUrl, { method: 'POST', body: _txBody }).then(function (r) {
+    // UI-280: through the one AI gate (ai-gate.js), which declares the feature, database and level (VLC-234) and
+    // checks AI is switched on for the installation. A refusal of any kind leaves the deterministic answer above
+    // standing on its own, as a failed call always did here.
+    var _txGate = _txAiGate();
+    (_txGate ? _txGate.text(prompt, { feature: 'explain', ctx: (window.RRV8 && RRV8.aiCtx) ? RRV8.aiCtx('txv', co, per) : '' })
+             : Promise.reject(new Error('ai-gate.js did not load'))).then(function (raw) {
       if (gen !== _txAnalyzeGen) return;
-      var raw = (r && r.text) ? String(r.text).trim() : '';
       // Strip the @@DOCS@@ line BEFORE rendering — leaving it in would print the
       // token to the analyst, which is what happens when the extract runs after.
       var doc = (window.RRV8 && RRV8.aiDocs) ? RRV8.aiDocs.extractDocs(raw) : { text: raw, slugs: [] };
