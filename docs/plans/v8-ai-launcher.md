@@ -92,7 +92,7 @@ site. Across the 18 call sites:
 | home (analyst) | Ask box `#acctAskInput` `:12397` | typed | ask |
 | home (accountant) | JE summary strip `:13875` | automatic | drafting |
 | home (accountant) | Audit report cover `:14233` | export | drafting |
-| home (accountant) | Worklist cause line per company `:15474` | automatic | summaries |
+| home (accountant) | Worklist cause lines (`home.html` line 15474, one line for each listed entity) | automatic | summaries |
 | home (accountant) | Ask box `#acctAskInput` `:16259` | typed | ask |
 | home (accountant) | Account auto-analysis `:16382` | drill | explain |
 | home (admin) | "Explain" per day item `:16771` | button | admin |
