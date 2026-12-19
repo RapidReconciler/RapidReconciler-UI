@@ -958,8 +958,8 @@ window.RRNOTICE = (function () {
  *
  * Owner 2026-12-17: "Once production is live there should be an obvious way to tell which environment you are in
  * without looking at the url". Ruled the same day ("Use that wording"): an amber strip reading exactly
- * "Test data: <database>", and "[TEST] " before the tab title. Customers read this, so the words are fixed; change
- * them only with the owner.
+ * "Test data: <database>", and "[TEST] " before the tab title (the prefix and the colour are per category since
+ * UI-279, below). Customers read this, so the words are fixed; change them only with the owner.
  *
  * ⚠ PRODUCTION SHOWS NOTHING, ON PURPOSE. Customers spend their day on their production database, and a bar that is
  * always there reads as an alarm and then as wallpaper. Only a database whose category is known and is not PROD is
@@ -970,43 +970,64 @@ window.RRNOTICE = (function () {
  * normal flow, so it pushes the page's own top chrome down instead of covering it). It re-renders from both database
  * setters (RRDB.setActive here, RRV8.setActiveDatabase in sidebar.js), because Home switches database in place.
  *
- * Amber #b45309 with white text is VALC's QA amber (VLC-415), 5.0:1.
+ * UI-279 (owner 2026-12-19, on Scratch: "The browser tab should say dev instead of test and the band color should
+ * match valcs for the environment"). The tab prefix is the database's own category, "[DEV] ", "[QA] ", "[TEST] " and
+ * so on, the way VALC's tabs read "[DEV] ..." and "[QA] ...". The strip takes the colour VALC's sidebar wears for the
+ * environment that category names, under VALC's own rule (ReleaseEnvironment.classify: "dev" is Dev; "qa" and "test"
+ * are QA): DEV the Dev navy #3d4f66, QA and TEST the QA blue #1e4fa3 (valc-sidebar.css, VLC-421). PROD never gets
+ * here. TR and INACTIVE name no VALC environment, so they keep UI-277's amber #b45309. White text reads at 5.0:1 or
+ * better on all three. The strip's words, "Test data: <database>", are still UI-277's ruling.
  */
 window.RRTESTDATA = (function () {
   var ID = 'rr-test-data';
-  var PREFIX = '[TEST] ';
+  var AMBER = '#b45309';
+  var ENV_COLOUR = { DEV: '#3d4f66', QA: '#1e4fa3', TEST: '#1e4fa3' };
+  // The prefix this page last put on the title, so a switch from a DEV to a QA database swaps "[DEV] " for "[QA] "
+  // rather than stacking them. A page load starts from the page's own title, so it starts empty.
+  var applied = '';
+
+  /** What to mark, or null when the active database is production or its category is unknown. */
+  function marking() {
+    if (!window.RRDB || !RRDB.category) return null;
+    var cat = RRDB.category();
+    if (!cat || cat === 'PROD') return null;
+    var n = RRDB.active().n;
+    if (typeof n !== 'string' || !n) return null;
+    return { db: n, prefix: '[' + cat + '] ', colour: ENV_COLOUR[cat] || AMBER };
+  }
 
   /** The database name to show, or '' when the active database is production or its category is unknown. */
   function testDatabase() {
-    if (!window.RRDB || !RRDB.category) return '';
-    var cat = RRDB.category();
-    if (!cat || cat === 'PROD') return '';
-    var n = RRDB.active().n;
-    return (typeof n === 'string' && n) ? n : '';
+    var m = marking();
+    return m ? m.db : '';
+  }
+
+  function stripCss(colour) {
+    return [
+      'background:' + colour, 'color:#fff',
+      'font:700 13px/1.4 "Open Sans",system-ui,sans-serif', 'letter-spacing:.01em',
+      'padding:6px 16px', 'text-align:center'
+    ].join(';');
   }
 
   function render() {
     try {
-      var db = testDatabase();
+      var m = marking();
       var title = String(document.title || '');
-      var marked = title.indexOf(PREFIX) === 0;
-      if (db && !marked) document.title = PREFIX + title;
-      if (!db && marked) document.title = title.slice(PREFIX.length);
+      if (applied && title.indexOf(applied) === 0) title = title.slice(applied.length);
+      applied = m ? m.prefix : '';
+      if (applied + title !== document.title) document.title = applied + title;
 
       var existing = document.getElementById(ID);
-      if (!db) { if (existing && existing.parentNode) existing.parentNode.removeChild(existing); return false; }
+      if (!m) { if (existing && existing.parentNode) existing.parentNode.removeChild(existing); return false; }
       // textContent, never innerHTML: the name comes from a token, and the strip is on every page.
-      if (existing) { existing.textContent = 'Test data: ' + db; return true; }
+      if (existing) { existing.style.cssText = stripCss(m.colour); existing.textContent = 'Test data: ' + m.db; return true; }
 
       var bar = document.createElement('div');
       bar.id = ID;
       bar.setAttribute('role', 'note');
-      bar.style.cssText = [
-        'background:#b45309', 'color:#fff',
-        'font:700 13px/1.4 "Open Sans",system-ui,sans-serif', 'letter-spacing:.01em',
-        'padding:6px 16px', 'text-align:center'
-      ].join(';');
-      bar.textContent = 'Test data: ' + db;
+      bar.style.cssText = stripCss(m.colour);
+      bar.textContent = 'Test data: ' + m.db;
       document.body.insertBefore(bar, document.body.firstChild);
       return true;
     } catch (_) {

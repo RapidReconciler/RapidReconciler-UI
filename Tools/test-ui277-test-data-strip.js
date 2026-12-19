@@ -19,6 +19,14 @@
  *       agent address comes from, never a name lookup of its own
  *   S9  a page still loading draws it on DOMContentLoaded
  *   S10 every RRV8 page loads config.js
+ *
+ * UI-279 (owner 2026-12-19: "The browser tab should say dev instead of test and the band color should match valcs for
+ * the environment"): the prefix is the category, and the strip wears VALC's sidebar colour for its environment.
+ *   S1  (now) a QA database: "[QA] " and VALC's QA blue
+ *   S4  (now) " test " reads "[TEST] " in the QA blue (VALC's classify puts test with QA)
+ *   S11 a DEV database (Scratch): "[DEV] " and the Dev navy
+ *   S12 TR names no VALC environment: "[TR] " and the amber
+ *   S13 switching DEV -> QA in place swaps the prefix (never "[QA] [DEV] ") and recolours the one strip
  *   ARMS: each guard removed in turn turns its own check red
  *
  *   node Tools/test-ui277-test-data-strip.js
@@ -35,6 +43,9 @@ const CONFIG = fs.readFileSync(path.join(RRV8, 'config.js'), 'utf8').replace(/\r
 const SIDEBAR = fs.readFileSync(path.join(RRV8, 'sidebar.js'), 'utf8').replace(/\r\n/g, '\n');
 const TITLE = 'Home — RapidReconciler';
 const AMBER = '#b45309';
+const DEV_NAVY = '#3d4f66';   // valc-sidebar.css --sb-bg, the Dev rail
+const QA_BLUE = '#1e4fa3';    // valc-sidebar.css .sidebar[data-env="qa"]
+function background(el) { const m = el && /(?:^|;)background:([^;]+)/.exec(el.style.cssText); return m ? m[1] : null; }
 
 let pass = 0, fail = 0;
 function check(what, ok, detail) {
@@ -103,6 +114,8 @@ const QA = { n: 'RapidReconciler_Demo1', uuid: 'u-qa', ip: 'qa.example.test:4500
 const PROD = { n: 'RapidReconciler_Prod_V8', uuid: 'u-prod', ip: 'prod.example.test:45002', cat: 'PROD' };
 const NONE = { n: 'RapidReconciler_Prod_V8', uuid: 'u-none', ip: 'none.example.test:45003' };
 const LOWER = { n: 'RapidReconciler_Train', uuid: 'u-tr', ip: 'tr.example.test:45004', cat: ' test ' };
+const DEV = { n: 'RapidReconciler_Scratch', uuid: 'u-dev', ip: 'dev.example.test:45005', cat: 'DEV' };
+const TR = { n: 'RapidReconciler_TR', uuid: 'u-trn', ip: 'trn.example.test:45006', cat: 'TR' };
 
 /** Load a page: config.js runs against a fresh window holding this token and active database. */
 function page(src, dbs, activeName, readyState) {
@@ -141,8 +154,8 @@ function checks(src) {
   add('S1. the strip is first in <body>', s.length === 1 && p.document.body.firstChild === s[0]);
   add('S1. the words are exactly "Test data: RapidReconciler_Demo1"', s.length === 1 && s[0].textContent === 'Test data: RapidReconciler_Demo1', s[0] && s[0].textContent);
   add('S1. role=note', s.length === 1 && s[0].getAttribute('role') === 'note');
-  add('S1. VALC\'s amber with white text', s.length === 1 && s[0].style.cssText.indexOf('background:' + AMBER) >= 0 && /(^|;)color:#fff(;|$)/.test(s[0].style.cssText), s[0] && s[0].style.cssText);
-  add('S1. "[TEST] " before the title', p.document.title === '[TEST] ' + TITLE, p.document.title);
+  add('S1. VALC\'s QA blue with white text', s.length === 1 && background(s[0]) === QA_BLUE && /(^|;)color:#fff(;|$)/.test(s[0].style.cssText), s[0] && s[0].style.cssText);
+  add('S1. "[QA] " before the title', p.document.title === '[QA] ' + TITLE, p.document.title);
 
   // S2
   p = page(src, [QA, PROD], PROD.n);
@@ -157,6 +170,7 @@ function checks(src) {
   // S4
   p = page(src, [LOWER], LOWER.n);
   add('S4. " test " marks, case- and space-blind', strips(p).length === 1 && strips(p)[0].textContent === 'Test data: RapidReconciler_Train');
+  add('S4. " test " reads "[TEST] " in the QA blue', p.document.title === '[TEST] ' + TITLE && background(strips(p)[0]) === QA_BLUE, p.document.title + ' / ' + background(strips(p)[0]));
   p = page(src, [Object.assign({}, PROD, { cat: ' prod ' })], PROD.n);
   add('S4. " prod " is production, case- and space-blind: no strip', strips(p).length === 0, strips(p).length + ' strips');
 
@@ -164,7 +178,7 @@ function checks(src) {
   p = page(src, [QA], QA.n);
   p.RRTESTDATA.render();
   add('S5. drawn twice: still one strip', strips(p).length === 1, strips(p).length + ' strips');
-  add('S5. drawn twice: still one prefix', p.document.title === '[TEST] ' + TITLE, p.document.title);
+  add('S5. drawn twice: still one prefix', p.document.title === '[QA] ' + TITLE, p.document.title);
 
   // S6
   p = page(src, [QA, PROD], QA.n);
@@ -172,7 +186,7 @@ function checks(src) {
   add('S6. RRDB.setActive QA -> PROD: the strip goes', strips(p).length === 0, strips(p).length + ' strips');
   add('S6. RRDB.setActive QA -> PROD: the prefix goes', p.document.title === TITLE, p.document.title);
   p.RRDB.setActive(QA.n);
-  add('S6. and back to QA: one strip, one prefix', strips(p).length === 1 && p.document.title === '[TEST] ' + TITLE, strips(p).length + ' / ' + p.document.title);
+  add('S6. and back to QA: one strip, one prefix', strips(p).length === 1 && p.document.title === '[QA] ' + TITLE, strips(p).length + ' / ' + p.document.title);
 
   // S7
   p = page(src, [PROD, QA], PROD.n);
@@ -191,6 +205,25 @@ function checks(src) {
   const before = strips(p).length;
   p.document.fire('DOMContentLoaded');
   add('S9. a loading page draws it on DOMContentLoaded, not before', before === 0 && strips(p).length === 1, before + ' then ' + strips(p).length);
+
+  // S11 (UI-279)
+  p = page(src, [DEV], DEV.n);
+  s = strips(p);
+  add('S11. DEV database: "[DEV] " before the title', p.document.title === '[DEV] ' + TITLE, p.document.title);
+  add('S11. DEV database: the Dev navy', s.length === 1 && background(s[0]) === DEV_NAVY, s[0] && s[0].style.cssText);
+  add('S11. DEV database: the words are unchanged', s.length === 1 && s[0].textContent === 'Test data: RapidReconciler_Scratch', s[0] && s[0].textContent);
+
+  // S12 (UI-279)
+  p = page(src, [TR], TR.n);
+  s = strips(p);
+  add('S12. TR (no VALC environment): "[TR] " and the amber', p.document.title === '[TR] ' + TITLE && s.length === 1 && background(s[0]) === AMBER, p.document.title + ' / ' + background(s[0]));
+
+  // S13 (UI-279)
+  p = page(src, [DEV, QA], DEV.n);
+  p.RRDB.setActive(QA.n);
+  s = strips(p);
+  add('S13. DEV -> QA in place: the prefix is swapped, not stacked', p.document.title === '[QA] ' + TITLE, p.document.title);
+  add('S13. DEV -> QA in place: one strip, recoloured to the QA blue', s.length === 1 && background(s[0]) === QA_BLUE, s.length + ' / ' + background(s[0]));
 
   return out;
 }
@@ -214,15 +247,20 @@ function arm(name, file, from, to, expect) {
   const bad = checks(src).filter(([, ok]) => !ok).map(([w]) => w);
   check('MUTATION ARM ' + name + ': "' + expect.source + '" fails', bad.some((w) => expect.test(w)), bad.join(' | ') || 'nothing failed');
 }
-arm('A, PROD is marked too', 'config', "if (!cat || cat === 'PROD') return '';", "if (!cat) return '';", /^S2\. PROD database: no strip/);
-arm('B, an unknown category is marked', 'config', "if (!cat || cat === 'PROD') return '';", "if (cat === 'PROD') return '';", /^S3\. CONTROL: no category, no strip/);
-arm('C, the prefix is never taken off', 'config', 'if (!db && marked) document.title = title.slice(PREFIX.length);', '', /^S6\. RRDB\.setActive QA -> PROD: the prefix goes/);
-arm('D, a second prefix is not guarded', 'config', 'if (db && !marked) document.title', 'if (db) document.title', /^S5\. drawn twice: still one prefix/);
+arm('A, PROD is marked too', 'config', "if (!cat || cat === 'PROD') return null;", 'if (!cat) return null;', /^S2\. PROD database: no strip/);
+arm('B, an unknown category is marked', 'config', "if (!cat || cat === 'PROD') return null;", "if (cat === 'PROD') return null;", /^S3\. CONTROL: no category, no strip/);
+arm('C, the prefix is never taken off', 'config', "applied = m ? m.prefix : '';", 'applied = m ? m.prefix : applied;', /^S6\. RRDB\.setActive QA -> PROD: the prefix goes/);
+arm('D, a second prefix is not guarded', 'config', 'if (applied && title.indexOf(applied) === 0) title = title.slice(applied.length);', '', /^S5\. drawn twice: still one prefix/);
 arm('E, RRDB.setActive does not re-render', 'config', 'if (window.RRTESTDATA) window.RRTESTDATA.render();', '', /^S6\. RRDB\.setActive QA -> PROD: the strip goes/);
 // UI-278: sidebar.js's setter delegates to RRDB.setActive, which re-renders; cutting the delegation must turn S7 red.
 arm('F, sidebar.js does not reach RRDB.setActive', 'sidebar', 'if (global.RRDB) global.RRDB.setActive(db);', '', /^S7\./);
 arm('G, the category is read case-sensitively', 'config', "return (typeof c === 'string') ? c.trim().toUpperCase() : '';", "return (typeof c === 'string') ? c : '';", /^S4\. " prod " is production/);
-arm('H, a second strip is not guarded', 'config', "if (existing) { existing.textContent = 'Test data: ' + db; return true; }", '', /^S5\. drawn twice: still one strip/);
+arm('H, a second strip is not guarded', 'config', "if (existing) { existing.style.cssText = stripCss(m.colour); existing.textContent = 'Test data: ' + m.db; return true; }", '', /^S5\. drawn twice: still one strip/);
+// UI-279
+arm('I, every category is amber again', 'config', 'colour: ENV_COLOUR[cat] || AMBER', 'colour: AMBER', /^S11\. DEV database: the Dev navy/);
+arm('J, the prefix is fixed at [TEST] again', 'config', "prefix: '[' + cat + '] '", "prefix: '[TEST] '", /^S11\. DEV database: "\[DEV\] " before the title/);
+arm('K, an in-place switch keeps the first colour', 'config', 'existing.style.cssText = stripCss(m.colour); ', '', /^S13\. DEV -> QA in place: one strip, recoloured/);
+arm('L, TEST is not read as QA', 'config', ", TEST: '#1e4fa3'", '', /^S4\. " test " reads "\[TEST\] " in the QA blue/);
 
 console.log('RESULT: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
