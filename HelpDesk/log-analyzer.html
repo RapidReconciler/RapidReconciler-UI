@@ -978,13 +978,17 @@ const AGENT_RULES = [
     note: 'The agent reached the network but the SQL Server login never completed inside the driver timeout. This is distinct from a refused connection (nothing listening) and from a rejected credential (wrong password) &mdash; the server was there and simply too slow to answer. Check the timestamp against the customer&rsquo;s backup or maintenance window.' },
 
   // ---- Healthy signals (matched first; order matters) ----
+  // VLC-439: before Heartbeat. dbSystemStatus=success is written only on a "Sending heartbeat" line (all 4,515 on the dev
+  // box's broker log, 2026-12-19), so behind Heartbeat this rule never matched and a heartbeat never proved the database:
+  // a recovered database blip stayed counted until the next agent start. The broker reads the job status FROM the
+  // database to set it (SynchronizeService), so it is proof the agent logged in.
+  { name: 'Successful instance state',
+    match: /\bdbSystemStatus=success\b/, severity: 'good', proves: 'database' },
   { name: 'Heartbeat',
     match: /\bINFO\b.*Sending heartbeat/i, severity: 'good' },
   { name: 'Reported its heartbeat facts',
     match: /\bHeartbeat-facts\b.*\bOK:\s*2\d\d/i, severity: 'good', proves: 'valc',
     note: 'The V8 data services reported their server facts to VALC and VALC accepted them. Written at DEBUG level, so it shows only when DEBUG logging is on.' },
-  { name: 'Successful instance state',
-    match: /\bdbSystemStatus=success\b/, severity: 'good', proves: 'database' },
   { name: 'Connected to VALC',
     match: /\b(Connected to VALC\b.*queue|Client queue\s*-\s*[a-f0-9-]{8,})/i, severity: 'good', proves: 'valc',
     note: 'Agent completed the bootstrap handshake with VALC and is now listening on its assigned UUID queue. The real agent log uses "Client queue - <uuid>" for this; the legacy "Connected to VALC ... queue" pattern is kept for older hand-edited paste samples.' },
@@ -1118,9 +1122,9 @@ const AGENT_RULES = [
     note: 'The agent checks the database before it starts that database&rsquo;s RapidReconciler service, so while this repeats the service never starts, and the health-endpoint <code>Connection refused</code> lines that come with it are a consequence, not a second fault. A refusal means the server answered and nothing was listening. A firewall more often makes the attempt time out, which shows as <code>Login timed out</code>.',
     runbook: '../Scenarios/scenario-sql-connection-refused.html' },
   { name: 'Agent cannot reach a monitored database',
-    match: /(?:DatabaseManagerServiceMsSqlImpl|CompanySyncService)\b.*(?:Login timed out|Socket closed|Error connecting to database|Error when quering|Error loading companies|Error removing licensed companies)/i, severity: 'flag', blip: 'database',
+    match: /(?:DatabaseManagerServiceMsSqlImpl|CompanySyncService)\b.*(?:Login timed out|Socket closed|Error connecting to database|Error when quering|Error loading companies|Error removing licensed companies|Cannot open database)/i, severity: 'flag', blip: 'database',
     fix: 'If this just followed a reboot, give it a minute or two &mdash; the agent retries and recovers once SQL Server is up. If it hasn&rsquo;t cleared, restart that database&rsquo;s RapidReconciler service so it reconnects, then confirm SQL Server is running, the database name is correct, and the <code>rruser</code> login works against that database.',
-    note: 'The agent couldn&rsquo;t log into, or sync, one of the databases it monitors. Most common right after a reboot, when the agent starts before SQL Server is ready. <code>Socket closed</code> means the connection dropped mid-query. (A <code>Login timed out</code> is reported under its own heading above.)' },
+    note: 'The agent couldn&rsquo;t log into, or sync, one of the databases it monitors. Most common right after a reboot, when the agent starts before SQL Server is ready. <code>Socket closed</code> means the connection dropped mid-query. <code>Cannot open database &hellip; The login failed</code> means SQL Server answered but had not opened that database yet, as while it recovers databases after a start; it is not a wrong password. (A <code>Login timed out</code> is reported under its own heading above.)' },
   { name: 'Briefly lost contact with VALC',
     match: /\b(?:Reconnect(?:ing)?|Try connect|connection (?:lost|dropped)).*?(?:broker|VALC|JMS)/i, severity: 'flag', blip: 'valc',
     note: 'The agent&rsquo;s connection to VALC was interrupted and it&rsquo;s trying to reconnect. A single occurrence is usually a transient network blip and recovers on its own. Repeated reconnect attempts mean a real network problem between the agent host and VALC &mdash; check the corporate firewall and the agent host&rsquo;s outbound TLS access to <code>staging-valc.cloudapp.net:443</code> (staging) or <code>rr-spa.cloudapp.net:443</code> (production).' },

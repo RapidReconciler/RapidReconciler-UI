@@ -212,6 +212,33 @@ check('CONTROL: both parsed, with a table\'s worth of rules (page ' + page.lengt
   check('each kind needs its own proof: VALC came back, the database did not', JSON.stringify(r4) === '[true,false,false]', JSON.stringify(r4));
   const r5 = recovered([PLAIN_WARN, SQL_OK, VALC_OK], rules);
   check('an unnamed WARN is never a blip, whatever follows it', JSON.stringify(r5) === '[false,false,false]', JSON.stringify(r5));
+  // VLC-439, QAv8 2026-12-19: Demo3's (and Demo1's) one line held the log at Review for two days. SQL's 4060 says the
+  // database was not open to the login yet; the generic login rule took it, and that rule is no blip.
+  const NOT_OPEN = '2026-12-19 19:23:55.926 ERROR 7440 --- [   scheduling-1] .r.a.s.i.DatabaseManagerServiceMsSqlImpl : Script FAILED to execute: Cannot open database "RapidReconciler_Demo9" requested by the login. The login failed. ClientConnectionId:0cf351d9-aad2-4a0a-96e6-876d107cf26d';
+  // The proof a broker log really carries after a start: on the dev box's broker log (2026-12-19) this line and
+  // "Database connectivity: [OK]" come once per agent start. Every dbSystemStatus=success there (4,515) sits on a
+  // "Sending heartbeat" line, which the earlier heartbeat rule takes, so a heartbeat proves nothing.
+  const HEARTBEAT_OK = '2026-12-19 20:01:40.513  INFO 9956 --- [   scheduling-1] .r.a.s.i.DatabaseManagerServiceMsSqlImpl : Database connected with success.';
+  const RRUSER = '2026-12-19 19:23:55.926 ERROR 7440 --- [   scheduling-1] c.r.agent.Foo : Login failed for user \'rruser\'.';
+  check('VLC-439: "Cannot open database ... The login failed" is the database-unreachable blip, not a login failure',
+        name(NOT_OPEN) === 'Agent cannot reach a monitored database', name(NOT_OPEN));
+  check('CONTROL: a plain "Login failed for user" elsewhere is still the login failure rule',
+        name(RRUSER) === 'Authentication or login failure', name(RRUSER));
+  const r6 = recovered([NOT_OPEN, HEARTBEAT_OK], rules);
+  check('VLC-439: the line followed by a database proof (Database connected with success) is recovered', JSON.stringify(r6) === '[true,false]', JSON.stringify(r6));
+  // VLC-439, owner 2026-12-19: "Even after a successful login?" A heartbeat comes every 30 seconds and carries
+  // dbSystemStatus=success only when the broker read the job status from that database, so it is the proof that comes
+  // soonest. Behind the Heartbeat rule it was never seen; the real line from the dev box's broker log:
+  const BEAT = '2026-12-19 21:34:54.240  INFO 9956 --- [   scheduling-1] c.r.agent.jms.ValcOutbound               : Sending heartbeat. States: [RunningInstanceState(uuid=14ec9863-ee6f-4c85-9bdc-54c5fb5e55f1, errorMessage=null, port=46894, up=true, revisionNumber=8.0-beta.150, dbSystemStatus=success, portInUse=false)]';
+  const BEAT_UNKNOWN = BEAT.replace('dbSystemStatus=success', 'dbSystemStatus=unknown');
+  check('VLC-439: a heartbeat whose database answered is "Successful instance state" (it was shadowed by "Heartbeat")',
+        name(BEAT) === 'Successful instance state', name(BEAT));
+  const r8 = recovered([NOT_OPEN, BEAT], rules);
+  check('VLC-439: the line is recovered by the next heartbeat whose database answered', JSON.stringify(r8) === '[true,false]', JSON.stringify(r8));
+  const r9 = recovered([NOT_OPEN, BEAT_UNKNOWN], rules);
+  check('CONTROL: a heartbeat whose database did NOT answer (unknown) recovers nothing', JSON.stringify(r9) === '[false,false]', JSON.stringify(r9));
+  const r7 = recovered([HEARTBEAT_OK, NOT_OPEN], rules);
+  check('VLC-439: the same line with nothing after it still counts', JSON.stringify(r7) === '[false,false]', JSON.stringify(r7));
   // MUTATION ARM: a judgement that ignores order would clear the blip that has nothing after it.
   const loose = pageRecovered(html.replace('for (let i = lines.length - 1; i >= 0; i--) {', 'for (let i = 0; i < lines.length; i++) {'), classify);
   check('MUTATION ARM: read front to back, proof BEFORE a blip clears it, so the "down now" check above would fail',
