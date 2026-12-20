@@ -106,7 +106,7 @@ function load(page) {
   // UI-255: asofAsk also keeps the AI Assistant page's samples through asofKeepSample.
   const src = 'let _asofAiBusy = false;\nlet _asofLastAsk = null;\nlet _asofSampleTier = null;' + cacheDecl(page) + '\n'
     + ['formatPeriod', 'curMoney', 'asofScrub', 'asofMasker', 'asofHistoryBlock', 'asofTrendPrompt', 'asofFreeTextPrompt', 'asofTrendData',
-       'asofAiExplain', 'asofKeepSample', 'asofAsk'].map((n) => extractFn(page, n)).join('\n')
+       'asofAiExplain', 'asofKeepSample', 'asofOffAnswer', 'asofAskRun', 'asofAsk'].map((n) => extractFn(page, n)).join('\n')
     + '\n' + extractFn(page, 'loadAsOfPeriodHistory', 'async function ')
     + '\n' + extractFn(page, 'loadAsOfValueBridge', 'async function ');
   vm.runInContext(src, sb, { filename: 'inventory-asof.html:ask' });

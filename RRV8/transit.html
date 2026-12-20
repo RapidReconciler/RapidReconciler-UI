@@ -64,6 +64,7 @@
      (ai-gate.js: plan, administrator and browser Off states, health, the explain call). Not deferred. -->
 <link href="ai-docs.css" rel="stylesheet">
 <script src="ai-docs.js"></script>
+<script src="ai-context.js"></script>
 <script src="ai-gate.js"></script>
 <script src="export-guard.js"></script>
 <!-- sidebar.js: the session (hydrateSession, the idle and expiry guard) and
@@ -1745,21 +1746,42 @@
     _asking = true; _lastAsk = { q: q, role: vr };
     $('acctAskBtn').disabled = true; ans.textContent = 'Thinking…';
     _aiRenderDocStrip(ans.parentNode, [], 'itDocStrip');
+    itAskRun(q, vr).then(function (r) {
+      ans.textContent = r.ok ? r.text : r.why;
+      if (r.ok && r.prompt && window.RRAI && RRAI.showSent) RRAI.showSent(ans, r.prompt);
+      _aiRenderDocStrip(ans.parentNode, r.ok ? r.slugs : [], 'itDocStrip');
+    }).then(function () { _asking = false; $('acctAskBtn').disabled = aiLevel('ask') === 'off'; });
+  }
+  // UI-282: the question with no DOM, shared by the Ask box above and the AI panel (ai-context.js). Resolves
+  // { ok, text, slugs, prompt } or { ok: false, why }; never rejects. The gate and off checks repeat itAsk's because
+  // the panel calls this directly.
+  function itAskRun(q, vr) {
+    if (!ROLE_ASST[vr]) return Promise.resolve(null);
+    if (!_gate) return Promise.resolve({ ok: false, why: GATE_MISSING });
+    var tier = aiLevel('ask');
+    if (tier === 'off') return Promise.resolve({ ok: false, why: _gate.offWhy('ask').why });
     var sig = dbName() + '|' + S.company + '|' + S.period + '|' + vr;
     var prev = (tier === 'full' && _convo && _convo.sig === sig && _convo.q !== q) ? _convo : null;   // masked tiers carry no earlier turn
-    itSources(vr).then(function (src) {
+    return itSources(vr).then(function (src) {
       var facts = vr === 'analyst' ? itAnalystFacts(src, tier) : itAcctFacts(src, tier);
       return _gate.explain(itPrompt(vr, tier, facts, q, prev), { feature: 'ask', ctx: RRV8.aiCtx ? RRV8.aiCtx('it-ask', S.company, S.period) : '' });
     }).then(function (r) {
-      if (!r.ok) { ans.textContent = r.why; return; }
+      if (!r.ok) return { ok: false, why: r.why };
       var doc = _aiExtractDocs(r.text);
-      ans.textContent = doc.text || 'No answer came back. Try rephrasing.';
-      if (doc.text) { if (window.RRAI && RRAI.showSent) RRAI.showSent(ans, r.prompt); _convo = { sig: sig, q: q, a: doc.text }; }
-      _aiRenderDocStrip(ans.parentNode, doc.text ? doc.slugs : [], 'itDocStrip');
+      if (!doc.text) return { ok: true, text: 'No answer came back. Try rephrasing.', slugs: [], prompt: '' };
+      _convo = { sig: sig, q: q, a: doc.text };
+      return { ok: true, text: doc.text, slugs: doc.slugs, prompt: r.prompt };
     }, function (e) {
-      ans.textContent = 'The figures for this question could not be read: ' + errText(e);
-    }).then(function () { _asking = false; $('acctAskBtn').disabled = aiLevel('ask') === 'off'; });
+      return { ok: false, why: 'The figures for this question could not be read: ' + errText(e) };
+    });
   }
+  // UI-282: In Transit's page context for the AI panel. The view and tab are the page's own state; a view with no
+  // assistant (ROLE_ASST) takes the panel's default path.
+  if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.register({
+    page: 'transit',
+    context: function () { return { view: viewRole(), tab: S.tab || '', company: S.company || '', period: S.period || '' }; },
+    ask: function (q) { var vr = viewRole(); return ROLE_ASST[vr] ? itAskRun(q, vr) : null; }
+  });
 
   // ---- the analyst day brief ----
   var _briefSig = '', _briefGen = 0;

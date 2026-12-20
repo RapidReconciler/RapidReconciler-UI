@@ -471,6 +471,19 @@ switch to turn on.
 | RR University: Account Roll Forward | "The RapidReconciler AI brief" section | the AI card, What was sent, no fallback | "Roll-forward status" section listing the four readings; "The band uses no AI, so it reads the same on every plan." |
 | RR University: Administrator start here | AI feature table, Reload GL how-to | roll-forward brief under Automatic summaries; residual optimizers under drafting; "under the AI brief" | both entries dropped; "under the Roll-forward status" |
 
+### Step 3 (UI-282): page-context producers
+
+Nothing new shows on a page in step 3; these sentences appear once the panel does (step 4). `RRV8/ai-context.js`
+holds them.
+
+| Where | New text |
+|---|---|
+| The panel's general question per page | Home and In Transit: "What should I work on first?"; As Of: "How are we trending?"; Transaction Variance: "What do these transaction variances mean?"; Cardex variance: "What does a cardex variance mean?"; Account roll-forward: "How does the roll-forward work?"; Model review: "What does the model check look at?"; every other page: "What does this page do?" |
+| Ask with an empty box | "Type a question first." |
+| Home accountant, figures not loaded | "The reconciliation figures have not loaded yet. Try again in a moment." |
+| A page's question builder failed | "This page could not build the question. Reload the page and try again." |
+| Any other failure | "Could not reach AI just now. Try again in a moment." (the gate's existing sentence) |
+
 ## Suggested order
 
 1. Route the five pages through `ai-gate.js` (no visible change beyond consistent
