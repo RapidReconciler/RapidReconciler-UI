@@ -83,6 +83,13 @@ So the waiting moves off the session:
          A month listed in _ship/actions-overage-accepted.txt (the owner accepted
          paying past the allowance; 2026-12 was) prints its projected cost and
          never alarms. A new month alarms again until the owner rules on it.
+         "Today" is the owner's day, US Eastern (owner 2026-12-20: "I am in
+         the United States, EST. The per day allowances should be based on
+         that"): the Valc PR count and today's spend against the 60/day cap
+         start at Eastern midnight. The line also says how far the month is
+         from the floor VALC releases and deploys may run down to (250 left,
+         same ruling: "I am OK processing valc releases and deploys until
+         there are 250 minutes left").
 
 State lives in C:/source/repos/_ship/ (outside every repo, like HANDOFF.md).
 """
@@ -142,6 +149,32 @@ MINUTES_REFRESH_MINUTES = 10
 MINUTES_TIME_BOX = 90                # seconds of per-run job reads in one sync pass
 MINUTES_STALE_MINUTES = 30
 VALC_PR = ("RapidReconciler-Valc", "build and test", "pull_request")
+DAILY_CAP = 60                       # billed minutes a US Eastern day (owner 2026-12-19, from 2026-12-20)
+RELEASE_FLOOR = 250                  # VALC releases and deploys go on until this many are left (owner 2026-12-20)
+
+
+def eastern_midnight(now):
+    """The UTC instant of the last US Eastern midnight at or before `now` (aware).
+
+    Computed from the US rule (DST from the second Sunday of March, 2:00 EST, to the first Sunday
+    of November, 2:00 EDT) because this box's Python has no tzdata, so zoneinfo cannot name the
+    zone. On a changeover day the offset at `now` is not the offset at that day's midnight (on
+    8 March 2026 noon is EDT, midnight was EST), so the date comes from now's offset and the
+    instant from the midnight's own."""
+    def nth_sunday(year, month, n):
+        first = datetime(year, month, 1, tzinfo=timezone.utc)
+        return first.replace(day=1 + (6 - first.weekday()) % 7 + 7 * (n - 1))
+
+    def offset_at(u):
+        dst_on = nth_sunday(u.year, 3, 2).replace(hour=7)      # 2:00 EST = 07:00 UTC
+        dst_off = nth_sunday(u.year, 11, 1).replace(hour=6)    # 2:00 EDT = 06:00 UTC
+        return -4 if dst_on <= u < dst_off else -5
+    u = now.astimezone(timezone.utc)
+    local = datetime.fromtimestamp(u.timestamp() + offset_at(u) * 3600, timezone.utc)
+    midnight_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    # 05:00 UTC on that date is within an hour of the midnight either way, and never in a changeover.
+    probe = midnight_local.replace(hour=5)
+    return datetime.fromtimestamp(midnight_local.timestamp() - offset_at(probe) * 3600, timezone.utc)
 
 PASSING = {"success", "skipped", "neutral"}
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW: the task runs every 5 min in the owner's session
@@ -389,8 +422,9 @@ def budget_summary(cache, now, local_midnight=None, accepted=None):
     other_rate = sum(r["billed"] for r in recent if not is_valc_pr(r)) / window
     valc = [r["billed"] for r in billed if is_valc_pr(r) and r["billed"] > 0]
     each = sum(valc) / len(valc) if valc else 0.0
-    midnight = local_midnight or now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = local_midnight or eastern_midnight(now)
     today = sum(1 for r in runs if is_valc_pr(r) and parse_iso(r["created"]) >= midnight)
+    spent_today = sum(r["billed"] for r in billed if parse_iso(r["created"]) >= midnight)
 
     month = now.strftime("%b")
     if accepted:
@@ -425,6 +459,9 @@ def budget_summary(cache, now, local_midnight=None, accepted=None):
         lines.append("Actions minutes: Valc PR builds today: %d. Each costs about %s min, so the rest of the month "
                      "allows about %s a day (one PR per batch of rows, one push per PR)."
                      % (today, fmt_n(each), fmt_n(math.floor(allow))))
+    lines.append("Actions minutes: today (US Eastern) %s billed of the %d/day cap; VALC releases and deploys may "
+                 "run until %d are left (%s to go)."
+                 % (fmt_n(spent_today), DAILY_CAP, RELEASE_FLOOR, fmt_n(max(0.0, left - RELEASE_FLOOR))))
     return lines + _minutes_notes(cache, now, untallied), alarm
 
 
@@ -1119,6 +1156,33 @@ def self_test():
     # 620 left at 120/day (the last 7 days hold 6 of the synthetic days) = 5.2 days after 18 Dec noon.
     check("over pace: names the run-out day", "uses it up about Dec 23" in lines[0], True)
     check("over pace: allows fewer Valc builds a day", "allows about 0 a day" in lines[1], True)
+    # The release floor (owner 2026-12-20). 2,380 used: 620 left, 370 above the floor.
+    check("release floor: how far above 250 left", "run until 250 are left (370 to go)" in lines[2], True)
+    # Today's spend: the synthetic days end on the 17th and the 18th's one run is not billed yet.
+    check("spend today: nothing billed today is 0", "today (US Eastern) 0 billed of the 60/day cap" in lines[2], True)
+    spent = cache_of(50, 10)
+    spent["runs"]["rel"] = {"repo": "RapidReconciler-Valc", "workflow": "release", "event": "push",
+                            "created": "2026-12-18T10:00:00Z", "billed": 5}
+    spent["runs"]["eve"] = {"repo": "RapidReconciler-Broker", "workflow": "build", "event": "pull_request",
+                            "created": "2026-12-18T04:00:00Z", "billed": 3}       # 23:00 EST on the 17th
+    check("spend today: counts the Eastern day only (5, not 8)",
+          "today (US Eastern) 5 billed" in budget_summary(spent, t, accepted=False)[0][2], True)
+    # US Eastern midnight, from the DST rule. 2026: DST 8 March to 1 November.
+    em = lambda s: eastern_midnight(parse_iso(s)).strftime("%Y-%m-%dT%H:%MZ")
+    check("eastern: 22:00 EST is still the 19th", em("2026-12-20T03:00:00Z"), "2026-12-19T05:00Z")
+    check("eastern: midnight EST starts the 20th", em("2026-12-20T05:00:00Z"), "2026-12-20T05:00Z")
+    check("eastern: summer is EDT", em("2026-07-04T03:59:00Z"), "2026-07-03T04:00Z")
+    check("eastern: DST start day, noon EDT, midnight was EST", em("2026-03-08T16:00:00Z"), "2026-03-08T05:00Z")
+    check("eastern: the day after DST starts", em("2026-03-09T16:00:00Z"), "2026-03-09T04:00Z")
+    check("eastern: DST end day, noon EST, midnight was EDT", em("2026-11-01T17:00:00Z"), "2026-11-01T04:00Z")
+    check("eastern: the day after DST ends", em("2026-11-02T17:00:00Z"), "2026-11-02T05:00Z")
+    late = cache_of(50, 10)
+    late["runs"]["late"] = {"repo": VALC_PR[0], "workflow": VALC_PR[1], "event": VALC_PR[2],
+                            "created": "2026-12-18T03:00:00Z", "billed": 8}   # 22:00 EST on the 17th
+    check("eastern: by default a build at 22:00 EST the night before is not today",
+          "builds today: 1." in budget_summary(late, t, accepted=False)[0][1], True)
+    check("eastern: CONTROL, counted from UTC midnight it would be",
+          "builds today: 2." in budget_summary(late, t, mid, accepted=False)[0][1], True)
     lines, alarm = budget_summary(cache_of(170, 20), t, mid, accepted=False)         # 3,230 used: past it
     check("past the allowance: alarms and says so", (alarm, "past the allowance" in lines[0]), (True, True))
     check("no tally yet is a line, not an alarm", budget_summary(None, t, accepted=False)[1], False)
