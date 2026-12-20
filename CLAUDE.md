@@ -678,7 +678,9 @@ versed analyst, not a layperson. Keep that voice:
 - **When the owner says "commit," commit and run `Tools/ship.py` —
   don't pause to ask whether to push, and don't sit on CI (2026-12-17).**
   From the worktree: `git commit` (the `Release-Note:` trailer goes in
-  the **commit message**), then
+  the **commit message**); the row's section says what it waits on once
+  this merges (`**Verify after:**`, `**More to ship:**`, a `Yours:` cell,
+  or it is closed: HK-57, and `ship.py` refuses otherwise); then
   `python C:/source/repos/RapidReconciler-AI/Tools/ship.py`
   (`--title` when the branch has several commits). It pushes, opens or
   reuses the PR, waits about a minute for the checks to *register*, and

@@ -295,14 +295,27 @@ def scan(path):
     return mismatches, orphans
 
 
+ROW_PRS = os.path.join(os.environ.get("RR_WORKSPACE", r"C:\source\repos"), "_ship", "row-prs.json")
+
+
+def load_row_prs(path=ROW_PRS):
+    """ship.py sync's map of the PRs naming each row (HK-57), or None when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def bookkeeping_errors(path):
-    """worklist_bookkeeping.errors() for one WORKLIST.md. A check that cannot run SAYS so:
-    an empty list here must mean "clean", never "the import failed"."""
+    """worklist_bookkeeping.errors() for one WORKLIST.md, plus HK-57's stale rows. A check that cannot run
+    SAYS so: an empty list here must mean "clean", never "the import failed"."""
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import worklist_bookkeeping
         with open(path, encoding="utf-8") as fh:
-            return worklist_bookkeeping.errors(fh.read().replace("\r\n", "\n"))
+            text = fh.read().replace("\r\n", "\n")
+        return worklist_bookkeeping.errors(text) + worklist_bookkeeping.stale_errors(text, load_row_prs(ROW_PRS))
     except Exception as e:  # report, never block: the hook fails open
         return ["the bookkeeping check could not run (%s: %s)" % (type(e).__name__, e)]
 
@@ -452,6 +465,8 @@ def main():
             "worklist-to-issues.py refuse to run at all. A '### <n>. ... N live' header",
             "must count the index rows under it. worklist-close.py fixes both on a close;",
             "after a hand edit, fix the Chunks row or the header by hand.",
+            "A row 'with ... merged and no PR open' holds every release cut until it",
+            "says what it waits on now (HK-57): fix it in this turn if you hold it.",
             "",
         ]
 
@@ -537,12 +552,23 @@ def self_test():
     (memory reference_worklist_table_check_is_a_hook). Each case gets a fresh STATE file,
     because the hook reports only when its finding set changes.
     """
-    global STATE, bookkeeping_errors
+    global STATE, bookkeeping_errors, ROW_PRS
     import contextlib
+    import datetime
     import io
     import shutil
     tmp = tempfile.mkdtemp(prefix="table-check-test-")
-    saved_state, saved_check, saved_stdin = STATE, bookkeeping_errors, sys.stdin
+    saved_state, saved_check, saved_stdin, saved_prs = STATE, bookkeeping_errors, sys.stdin, ROW_PRS
+
+    def prs(rows, age_min=1):
+        """Point the hook at a row-prs.json the test writes, `age_min` minutes old."""
+        global ROW_PRS
+        ROW_PRS = os.path.join(tmp, "row-prs-%d.json" % len(os.listdir(tmp)))
+        written = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=age_min)
+        with open(ROW_PRS, "w", encoding="utf-8") as fh:
+            json.dump({"written": written.isoformat(), "rows": rows}, fh)
+
+    prs({})
 
     def run(text, case):
         global STATE
@@ -605,17 +631,60 @@ def self_test():
         finally:
             worklist_bookkeeping.status_errors = saved_status
         assert "BOOKKEEPING" not in out, "mutation arm: status_errors is off and the drift was still reported:\n" + out
+        # HK-57: a ◐ row with a merged PR and none open holds every cut unless it says what it waits on now.
+        merged = busy.replace("### HK-31 — next\n", "### HK-31 — next\n\n**Waiting on:** the merge\n")
+        assert merged != busy, "the HK-31 section moved; the stale-row cases would test the clean file"
+        prs({"HK-31": {"merged": ["UI#1"], "open": []}})
+        out = run(merged, "stale")
+        # ◐ arrives escaped (u25d0): the hook prints JSON
+        assert "BOOKKEEPING" in out and "HK-31 is \\u25d0 with UI#1 merged and no PR open" in out, out
+        for case, text in (("verify", merged.replace("the merge\n", "the release\n**Verify after:** release:ui the check\n")),
+                           ("more", merged.replace("the merge\n", "the second PR\n**More to ship:** the server half\n")),
+                           ("owner", merged.replace("| ◐ | stays | — |", "| ◐ | stays | Yours: look at it |"))):
+            assert text != merged, case + ": the fixture moved; this case would test the stale file"
+            out = run(text, "stale-" + case)
+            assert "BOOKKEEPING" not in out, "an after-merge answer (%s) clears the row:\n%s" % (case, out)
+        prs({"HK-31": {"merged": ["UI#1"], "open": ["UI#2"]}})
+        out = run(merged, "stale-open")
+        assert "BOOKKEEPING" not in out, "a row with a PR still open is being shipped, not stale:\n" + out
+        prs({"HK-30": {"merged": ["UI#3"], "open": []}})
+        out = run(merged, "stale-todo")
+        assert "HK-30 is \\u2610 with UI#3 merged" in out, "a ☐ row whose PR merged is stale too:\n" + out
+        prs({}, age_min=90)
+        out = run(merged, "stale-old")
+        assert "minutes old" in out, "a map older than an hour is said, not trusted:\n" + out
+        ROW_PRS = os.path.join(tmp, "missing.json")
+        out = run(merged, "stale-missing")
+        assert "the stale-row check could not run" in out, "a missing map is said, not read as clean:\n" + out
+        # mutation arms: the More-to-ship rule and the whole stale check are load-bearing
+        prs({"HK-31": {"merged": ["UI#1"], "open": []}})
+        saved_more, saved_stale = worklist_bookkeeping.MORE_TO_SHIP, worklist_bookkeeping.stale_errors
+        worklist_bookkeeping.MORE_TO_SHIP = re.compile(r"(?!)")
+        try:
+            out = run(merged.replace("the merge\n", "the second PR\n**More to ship:** the server half\n"), "more-mutated")
+        finally:
+            worklist_bookkeeping.MORE_TO_SHIP = saved_more
+        assert "HK-31 is \\u25d0 with UI#1" in out, "mutation arm: More to ship is ignored and the row went unreported:\n" + out
+        worklist_bookkeeping.stale_errors = lambda text, row_prs, now=None: []
+        try:
+            out = run(merged, "stale-mutated")
+        finally:
+            worklist_bookkeeping.stale_errors = saved_stale
+        assert "BOOKKEEPING" not in out, "mutation arm: stale_errors is off and the row was still reported:\n" + out
+        prs({})
         # mutation arm: with the check switched off the same broken file goes unreported,
         # so the reports above came from this check and from nothing else in the hook
         bookkeeping_errors = lambda path: []
         out = run(stale_chunk, "mutated")
         assert "BOOKKEEPING" not in out, "mutation arm: the check is off and it still reported:\n" + out
     finally:
-        STATE, bookkeeping_errors, sys.stdin = saved_state, saved_check, saved_stdin
+        STATE, bookkeeping_errors, sys.stdin, ROW_PRS = saved_state, saved_check, saved_stdin, saved_prs
         shutil.rmtree(tmp, ignore_errors=True)
     print("self-test OK (clean control quiet; stale chunk, stale group count, a non-dash Need cell and a section "
           "Status line disagreeing with its index reported through main(), a 'Yours:' cell, an agreeing Status line "
-          "and a later history Status line not; mutation arms: silent with the check off, and with status_errors off)")
+          "and a later history Status line not; HK-57: a merged in-progress or not-started row with no PR open reported, cleared by Verify "
+          "after, More to ship, a 'Yours:' cell or an open PR, an old or missing PR map said; mutation arms: silent "
+          "with the check off, with status_errors off and with stale_errors off, loud with More to ship ignored)")
 
 
 if __name__ == "__main__":

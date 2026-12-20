@@ -19,6 +19,9 @@ happened again closing VLC-86 and VLC-119 on 2026-10-03.
    section, which VALC shows as the status pill's hover. See `waiting_errors`.
 5. (HK-56, 2026-12-09) A section's '**Status:**' line, where it has one, starts with the same symbol as
    its index cell. See `status_errors`.
+6. (HK-57, 2026-12-20) A ◐ or ☐ row whose PR merged says what it waits on now, or it holds every release
+   cut. `unready_rows` is ship.py's refusal before the push; `stale_errors` is the hook's catch afterwards,
+   from the PRs `ship.py sync` lists every 5 minutes. See `after_merge`.
 
 `fix(text, row_id)` is what worklist-close.py applies; `errors(text)` is what the hook reports.
 """
@@ -144,6 +147,94 @@ def status_errors(text):
             out.append("%s's index says %s but its section's Status line says %s: the issue, VALC and the Developer "
                        "Assistant read the index, a session reads the section. Change it in both places"
                        % (r["id"], index, s.group(1)))
+    return out
+
+
+MORE_TO_SHIP = re.compile(r"(?m)^\*\*More to ship:\*\*[ \t]*\S")
+ROW_ID = re.compile(r"\b(DAC|ISP|VLC|UI|HK)-(\d+)\b")
+
+
+def after_merge(row, section):
+    """HK-57. What a row says happens once its PR merges, or None when it says nothing.
+
+    VALC holds every release cut while any row is ◐ (DevelopmentPlanService.holdsRelease), so a row whose code has
+    merged has to say what it still waits on, or it holds the very cut it waits for. On 2026-12-20 VLC-441, 442, 443
+    and 444 were ◐ with their PRs merged and held the VALC cut ("Nothing can be cut yet"). Four answers count:
+      verify after   a "**Verify after:**" line: merged, waits on an event for its live check (status:verifying)
+      more to ship   a "**More to ship:**" line: another PR is still to come, so the row rightly goes on holding
+      the owner      a "Need from you" cell starting "Yours": it waits on the owner (needs-owner)
+      blocked        a ⏸ row, which holds nothing"""
+    body = section[1] if section else ""
+    if issues_module().verify_after(section):
+        return "verify after"
+    if MORE_TO_SHIP.search(body):
+        return "more to ship"
+    if row["need"].strip().startswith("Yours"):
+        return "the owner"
+    if row["status"].strip()[:1] == "⏸":
+        return "blocked"
+    return None
+
+
+AFTER_MERGE_HOW = ("write '**Verify after:** <event> <the live check>' if only a live check is left, "
+                   "'**More to ship:** <what>' if another PR is to come, or a 'Yours: ...' Need-from-you cell if it "
+                   "waits on the owner; close it (worklist-close.py) if it is done")
+
+
+def unready_rows(text, ids):
+    """HK-57, for ship.py. [(row id, problem)] for each live ◐ or ☐ row in `ids` that says nothing about what happens
+    after its PR merges. A row that is not live (closed, or a name that is no row) is not reported."""
+    m = issues_module()
+    rows, sections = m.parse(text)
+    by_id = {r["id"]: r for r in rows}
+    out = []
+    for rid in ids:
+        r = by_id.get(rid)
+        if not r or r["status"].strip()[:1] not in ("◐", "☐"):
+            continue
+        if after_merge(r, sections.get(rid)) is None:
+            out.append((rid, "%s is %s and says nothing about what happens once this merges, so it would hold every "
+                             "release cut after merging: %s" % (rid, r["status"].strip()[:1], AFTER_MERGE_HOW)))
+    return out
+
+
+ROW_PRS_MAX_AGE_MIN = 60
+
+
+def stale_errors(text, row_prs, now=None):
+    """HK-57, for the hook. Each live ◐ or ☐ row with a merged PR, none open, and no after_merge answer: its work has
+    landed and nobody said what it waits on, so it holds the cut. `row_prs` is what `ship.py sync` writes every pass
+    (_ship/row-prs.json): {"written": iso, "rows": {id: {"merged": ["Valc#1274", ...], "open": [...]}}}. None means
+    the file could not be read, and the check SAYS so rather than report a clean worklist."""
+    import datetime
+    if row_prs is None:
+        return ["the stale-row check could not run: _ship/row-prs.json is missing or unreadable (ship.py sync writes "
+                "it every 5 minutes; is the RR Ship Sync task running?)"]
+    out = []
+    try:
+        written = datetime.datetime.fromisoformat(row_prs.get("written"))
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        age = (now - written).total_seconds() / 60
+        if age > ROW_PRS_MAX_AGE_MIN:
+            out.append("the stale-row check's data is %d minutes old (_ship/row-prs.json; ship.py sync writes it every "
+                       "5 minutes), so a row that merged since is not seen" % age)
+    except (TypeError, ValueError):
+        out.append("the stale-row check could not read when _ship/row-prs.json was written")
+    m = issues_module()
+    rows, sections = m.parse(text)
+    prs = row_prs.get("rows") or {}
+    for r in rows:
+        rid = r["id"]
+        st = r["status"].strip()[:1]
+        p = prs.get(rid) or {}
+        if st not in ("◐", "☐") or not p.get("merged") or p.get("open"):
+            continue
+        sec = sections.get(rid)
+        if after_merge(r, sec) is None:
+            held = re.search(r"(?m)^\*\*Held by:\*\*[ \t]*([^·\n]+)", sec[1]) if sec else None
+            out.append("%s is %s with %s merged and no PR open, so it holds every release cut: %s%s"
+                       % (rid, st, ", ".join(p["merged"][-2:]), AFTER_MERGE_HOW,
+                          " (held by %s: only the holder edits it)" % held.group(1).strip() if held else ""))
     return out
 
 

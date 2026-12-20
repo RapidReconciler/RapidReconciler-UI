@@ -39,6 +39,13 @@ So the waiting moves off the session:
              requiring one blocks every other PR forever. DB's gates moved their
              filter into a `paths` job (pr_paths_match.py) so they report always.
 
+         HK-57 (2026-12-20): it first refuses a branch, commit subject or title
+         naming a live ◐ or ☐ row whose section does not say what it waits on
+         once the PR merges (Verify after, More to ship, a Yours cell). A ◐ row
+         holds every release cut, so a merged row that says nothing holds the
+         cut it waits for; four did, the day the owner said "I don't want to
+         keep fighting the same issues".
+
   sync   what the session used to do after every merge, done by a scheduled task
          every 5 minutes instead (see install-task), for all six repos:
            * fetch;
@@ -55,7 +62,10 @@ So the waiting moves off the session:
              merged PR whose head carries a failing check is kept and reported
              LOUDLY, because that is a merge past red;
            * report worktrees whose branch has merged, so the session can be
-             archived. Worktrees belong to sessions; sync never removes one.
+             archived. Worktrees belong to sessions; sync never removes one;
+           * write _ship/row-prs.json, the merged and open PRs naming each
+             worklist row, which the worklist hook reads to name a row whose PR
+             merged and that still says nothing (HK-57).
 
          Why a task and not the VALC rebuild script: the rebuild runs as SYSTEM,
          which has no GitHub credential to fetch with, and git run as SYSTEM in
@@ -129,6 +139,8 @@ STATE_FILE = STATE_DIR / "sync-state.json"
 LOG_FILE = STATE_DIR / "sync.log"
 LOCK_FILE = STATE_DIR / "sync.lock"
 VALC_REBUILD_STATUS = WORKSPACE / "RapidReconciler-Valc" / "build-state" / "valc-rebuild.status"
+WORKLIST = WORKSPACE / "WORKLIST.md"
+ROW_ID_RE = re.compile(r"\b(DAC|ISP|VLC|UI|HK)-(\d+)\b")
 
 TASK_NAME = "RR Ship Sync"
 TASK_MINUTES = 5
@@ -610,6 +622,73 @@ def land_foreground(repo, pr, sha, branch, required, timeout_min, path):
     return 0
 
 
+def bookkeeping():
+    """worklist_bookkeeping.py, beside this file."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import worklist_bookkeeping
+    return worklist_bookkeeping
+
+
+def rows_named(*texts):
+    """The worklist row ids a branch name, commit subjects or a title name, in order, once each."""
+    out = []
+    for t in texts:
+        for m in ROW_ID_RE.finditer((t or "").upper()):
+            rid = "%s-%s" % (m.group(1), int(m.group(2)))
+            if rid not in out:
+                out.append(rid)
+    return out
+
+
+def rows_unready(branch, subjects, text=None):
+    """HK-57. ([problem, ...], note) for the live rows this ship names that say nothing about what happens once it
+    merges. A worklist that cannot be read is a note, never a silent pass, and never a refusal: the push still goes."""
+    ids = rows_named(branch, *subjects)
+    if not ids:
+        return [], None
+    try:
+        if text is None:
+            text = WORKLIST.read_text(encoding="utf-8").replace("\r\n", "\n")
+        return [p for _, p in bookkeeping().unready_rows(text, ids)], None
+    except Exception as e:
+        return [], "Note: rows %s were not checked for an after-merge line (%s: %s)." % (
+            ", ".join(ids), type(e).__name__, e)
+
+
+ROW_PRS_FILE = STATE_DIR / "row-prs.json"
+ROW_PRS_LIMIT = 200
+
+
+def row_prs(listings):
+    """{row id: {"merged": ["Valc#1274", ...], "open": [...]}} from each repo's PR listing, which names a row in its
+    title or head branch. Closed-unmerged PRs name nothing. Oldest first, so the last entries are the newest."""
+    out = {}
+    for repo, prs in listings.items():
+        short = repo.replace("RapidReconciler-", "")
+        for p in sorted(prs or [], key=lambda p: p.get("number") or 0):
+            state = (p.get("state") or "").upper()
+            key = "merged" if state == "MERGED" else "open" if state == "OPEN" else None
+            if not key:
+                continue
+            for rid in rows_named(p.get("title"), p.get("headRefName")):
+                out.setdefault(rid, {"merged": [], "open": []})[key].append("%s#%s" % (short, p["number"]))
+    return out
+
+
+def write_row_prs():
+    """HK-57: which merged and open PRs name each row, for the worklist hook's stale-row check. A repo that cannot be
+    listed fails the write (the hook then reports the file's age) rather than write a map missing that repo's PRs."""
+    listings = {}
+    for repo, _ in REPOS:
+        data, err = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, repo), "--state", "all", "--limit",
+                            str(ROW_PRS_LIMIT), "--json", "number,title,headRefName,state")
+        if err:
+            raise RuntimeError("%s: %s" % (repo, err))
+        listings[repo] = data
+    ROW_PRS_FILE.write_text(json.dumps({"written": now_utc().isoformat(), "rows": row_prs(listings)}, indent=1),
+                            encoding="utf-8")
+
+
 def cmd_ship(args):
     path = git_out(Path.cwd(), "rev-parse", "--show-toplevel")
     if not path:
@@ -635,6 +714,15 @@ def cmd_ship(args):
     if dirty:
         say("Note: these tracked changes are NOT committed and will not ship:\n  " +
             dirty.replace("\n", "\n  "))
+
+    subjects = [git_out(path, "log", "-1", "--format=%s", c) or "" for c in commits]
+    problems, note = rows_unready(branch, subjects + [args.title or ""])
+    if note:
+        say(note)
+    if problems:
+        say("Refusing (HK-57): a row this ships says nothing about what it waits on once it merges, so it would hold "
+            "every release cut. In %s:\n  %s\nThen run ship.py again." % (WORKLIST, "\n  ".join(problems)))
+        return 1
 
     if repo in PRIVATE_REPOS:
         # The budget line where the decision to open one more PR build is made. Cache only: never waits.
@@ -904,6 +992,11 @@ def sync(only=None, dry_run=False, quiet=False):
                 refresh_minutes()
             except Exception as e:
                 log.append("  actions-minutes: ERROR %s" % e)
+            # HK-57: the PRs naming each row, for the worklist hook's stale-row check. Same rule.
+            try:
+                write_row_prs()
+            except Exception as e:
+                log.append("  row-prs: ERROR %s" % e)
         if not dry_run:
             append_log(log)
             # A one-repo run (after a ship) merges into the last full state rather than replacing it.
@@ -1213,6 +1306,34 @@ def self_test():
     finally:
         OVERAGE_ACCEPTED_FILE = real
         os.unlink(tmp)
+
+    # --- HK-57: a row this ships says what it waits on once it merges
+    check("rows from branch, subjects and title, once each",
+          rows_named("claude/vlc-441-abc1234", "Starting state (VLC-441, VLC-442)", "ui #1380 only", "HK-057 x"),
+          ["VLC-441", "VLC-442", "HK-57"])
+    check("a branch naming no row names none", rows_named("claude/ship-eastern-88eb649", "ship.py: Eastern day"), [])
+    wl = ("## Index — 2 live items\n\n### 1. Housekeeping &nbsp;&middot;&nbsp; 2 live\n\n"
+          "| ID | Status | Summary | Ref |\n|---|---|---|---|\n"
+          "| [HK-30](#hk-30--a) | ◐ | a | — |\n| [HK-31](#hk-31--b) | ⏸ | b | — |\n\n---\n\n"
+          "### HK-30 — a\n\n**Waiting on:** the merge\n\n---\n\n### HK-31 — b\n\n**Waiting on:** item 9\n\n---\n")
+    probs, note = rows_unready("claude/hk-30-abc", [], wl)
+    check("a ◐ row with no after-merge line is refused", (len(probs), note, "HK-30 is ◐" in (probs or [""])[0]),
+          (1, None, True))
+    for label, text in (("Verify after", wl.replace("the merge\n", "the cut\n**Verify after:** release:ui check\n")),
+                        ("More to ship", wl.replace("the merge\n", "PR 2\n**More to ship:** the server half\n")),
+                        ("a Yours cell", wl.replace("| ◐ | a | — |", "| ◐ | a | Yours: look |"))):
+        check("%s lets the row ship" % label, (text != wl, rows_unready("claude/hk-30-abc", [], text)), (True, ([], None)))
+    check("a blocked row ships", rows_unready("claude/hk-31-abc", [], wl), ([], None))
+    check("a row that is not live ships (closed, or no such row)", rows_unready("claude/hk-99-abc", [], wl), ([], None))
+    probs, note = rows_unready("claude/hk-30-abc", ["x"], 12345)    # unreadable text: a note, never a silent pass
+    check("an unreadable worklist is a note naming the rows", (probs, "HK-30" in (note or "")), ([], True))
+    m = row_prs({"RapidReconciler-Valc": [
+        {"number": 1274, "title": "Starting state (VLC-441)", "headRefName": "claude/vlc-441-a", "state": "MERGED"},
+        {"number": 1280, "title": "More", "headRefName": "claude/vlc-441-b", "state": "OPEN"},
+        {"number": 1279, "title": "Dropped (VLC-441)", "headRefName": "x", "state": "CLOSED"}],
+        "RapidReconciler-Broker": [{"number": 37, "title": "2.18.1 (VLC-442)", "headRefName": "y", "state": "MERGED"}]})
+    check("row PR map: merged, open, closed ignored", m,
+          {"VLC-441": {"merged": ["Valc#1274"], "open": ["Valc#1280"]}, "VLC-442": {"merged": ["Broker#37"], "open": []}})
 
     # --- live, read-only: the real API shapes these functions parse (a zero is not a result).
     # CI runs --self-test --offline: the runner has no gh at the dev box's path.
