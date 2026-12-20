@@ -94,7 +94,6 @@ function loadAsof(page, tier, cfg) {
     ],
     // `tier` is one level for every feature, or {_: <no feature, i.e. the plan>, ask: ..., drafting: ...} (VLC-234).
     asofEffTier: (f) => (tier && typeof tier === 'object') ? (f && tier[f] != null ? tier[f] : tier._) : tier,
-    asofAnswer: () => {},
     _ensureSolo: () => CO,
     reconciliationFilterFromSession: () => ({ companies: [CO] }),
     rrFetch: (area, opts) => {
@@ -116,17 +115,18 @@ function loadAsof(page, tier, cfg) {
   vm.createContext(sb);
   vm.runInContext(rraiSource(cfg || CONFIG), sb, { filename: 'config.js:RRAI' });
   const F = (n, p) => extractFn(page, n, 'inventory-asof.html', p);
-  // UI-255: asofAsk also keeps the AI Assistant page's samples through asofKeepSample.
-  const src = 'let _asofAiBusy = false;\nlet _asofLastAsk = null;\nlet _asofSampleTier = null;\n'
+  // UI-255: asofAskRun also keeps the AI Assistant page's samples through asofKeepSample. UI-284: the AI panel asks
+  // through asofAskRun; the Ask card's painter (asofAsk) is gone.
+  const src = 'let _asofSampleTier = null;\n'
     + extractLine(page, /\n  let _asofTrendData = null;[^\n]*/, '_asofTrendData declaration') + '\n'
     + extractLine(page, /\n  const _fmtAgg = [^\n]*/, '_fmtAgg') + '\n'
     + ['formatPeriod', 'curMoney', 'asofScrub', 'asofMasker', 'asofScopeText', 'asofAggregates', 'asofFacts',
-       'asofHistoryBlock', 'asofTrendPrompt', 'asofFreeTextPrompt', 'asofTrendData', 'asofAiExplain', 'asofKeepSample', 'asofOffAnswer', 'asofAskRun', 'asofAsk']
+       'asofHistoryBlock', 'asofTrendPrompt', 'asofFreeTextPrompt', 'asofTrendData', 'asofAiExplain', 'asofKeepSample', 'asofOffAnswer', 'asofAskRun']
       .map((n) => F(n)).join('\n')
     + '\n' + F('loadAsOfPeriodHistory', 'async function ')
     + '\n' + F('loadAsOfValueBridge', 'async function ');
   vm.runInContext(src, sb, { filename: 'inventory-asof.html:ai' });
-  const ask = async (text) => { sb.asofAsk(null, text); await new Promise((r) => setTimeout(r, 30)); };
+  const ask = async (text) => { await sb.asofAskRun(null, text); };
   return { sb, st, ask };
 }
 

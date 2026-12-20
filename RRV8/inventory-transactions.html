@@ -805,11 +805,7 @@
   .tx-analyzer-status.is-ok { color: var(--green-deep); }
   .tx-analyzer-status.is-error { color: var(--red); }
   .tx-analyzer-status.is-muted { color: var(--text-muted); }
-  /* Full-tier grounded narration — plain-analyst-English, appended below the fix. */
-  .tx-analyzer-ai { margin-top: 12px; border-top: 1px dashed var(--rule); padding-top: 11px; }
-  .tx-analyzer-ai[hidden] { display: none; }
-  .tx-analyzer-ai-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: #5a43c9; margin-bottom: 6px; }
-  .tx-analyzer-ai-lbl svg { width: 13px; height: 13px; }
+  /* UI-284: .tx-analyzer-ai went with the narration; it is the AI panel's question for the slice now. */
   /* Light markdown rendering for AI card output — short bold labels + bullets. */
   .tx-ai-p { margin: 0 0 7px; }
   .tx-ai-p strong { color: var(--navy); }
@@ -2806,7 +2802,7 @@
   <section class="tx-findings" id="tx-findings">
     <div class="tx-findings-head">
       <div>
-        <div class="tx-findings-title"><svg viewBox="0 0 24 24" width="15" height="15" fill="var(--blue)" aria-hidden="true" style="vertical-align:-2px;margin-right:6px"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg>Findings</div>
+        <div class="tx-findings-title">Findings</div>
         <!-- Empty and hidden on purpose. paintFindingsScope() rewrites this node on every
              paint and shows it ONLY for a worked count, so any prose here is dead text that
              flashes once before first paint. It used to carry "review the source fix, then
@@ -6665,7 +6661,7 @@
   //  row-level signals only (non-stock / duplicate-sales) plus a quiet
   //  "not checked" note — never a console error or a broken card.
   // ============================================================
-  var _txAnalyzeBusy = false, _txAnalyzeGen = 0;
+  var _txAnalyzeGen = 0;
   // VLC-234: the analyzer's AI explanation is Explain a finding, so its level is that feature's.
   function _txAiTier() { return (window.RRAI && window.RRAI.get) ? window.RRAI.get('explain') : 'full'; }
   function _txMoney(v) { return Math.abs(Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -7499,6 +7495,7 @@
     _txApplyColTitles();      // static headers, once the panel markup is in place
     _txAnalyzerSetOpen(false);   // each drill starts collapsed — the analyst decides to open
     var gen = ++_txAnalyzeGen;
+    _txNarrateFor(null);   // UI-284: a new drill drops the last slice's panel question until its analysis lands
     var rows = filteredRows();
     if (!rows.length) {
       body.innerHTML = '<div class="tx-analyzer-lead is-muted"><div><div class="tx-analyzer-lead-line">No rows in the current view.</div></div></div>';
@@ -7765,8 +7762,8 @@
     // actually the finding. On a card with its own mechanism the deterministic
     // text already carries the action; a mapping-framed paragraph on top of it
     // would re-introduce exactly the wrong lens.
-    var wantAi = (_txAiTier() === 'full') && lensLed;
-    if (wantAi) html += '<div class="tx-analyzer-ai" id="tx-analyzer-ai" hidden></div>';
+    // UI-284: the narration no longer sits in the analyzer body; it is the AI panel's question for this slice.
+    var wantAi = lensLed;
     // Subtle at-rest status in the header so the analyst can decide to expand
     // without the loud colored band. It names the MECHANISM that fired — never a
     // green "Routings match" all-clear, which read as "nothing to do here".
@@ -7901,11 +7898,16 @@
     // silently: the narration must explain the branch the analyst is reading, and a keyed
     // bullet is an object, so the old `sel.fix.join(' ')` would have put "[object Object]"
     // into the prompt the moment any card keyed a fix bullet.
-    if (wantAi) _txAnalyzeNarrate(co, per, sel.mech, _txKeepBullets(sel.fix, _txKill).join(' '), fp);
+    _txNarrateFor(wantAi && sel ? { co: co, per: per, lead: sel.mech, fix: _txKeepBullets(sel.fix, _txKill).join(' '), fp: fp } : null);
   }
-  // Full-tier narration: plain-analyst-English over the RESOLVED facts. Grounded
-  // (it can't disagree with the deterministic answer); a bonus, so a failure is
-  // silent — the deterministic diagnosis already stands on its own.
+  // Full-tier narration: plain-analyst-English over the RESOLVED facts. Grounded (it can't disagree with the
+  // deterministic answer). UI-284: it ran by itself on every drill and wrote #tx-analyzer-ai; it runs when the reader
+  // asks it in the AI panel now, which offers it only at Full because the prompt names the real company (VLC-188).
+  var _txNarrate = null, TX_NARRATE_Q = 'Explain the mapping fix for this slice';
+  function _txNarrateFor(args) {
+    _txNarrate = args;
+    if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.changed();
+  }
   // UI-280: the page's one AI gate, built on first use so its health answer is shared by every narration.
   var _txGateBuilt = null;
   function _txAiGate() {
@@ -7915,11 +7917,10 @@
     }
     return _txGateBuilt;
   }
+  // Resolves { ok, text, slugs, prompt } or { ok: false, why }; never rejects.
   function _txAnalyzeNarrate(co, per, leadLine, fixTxt, fp) {
-    if (_txAnalyzeBusy) return;
-    var gen = _txAnalyzeGen;
-    _txAnalyzeBusy = true;
-    _txAnalyzeStatus('Explaining the mapping fix…', 'muted');
+    if (_txAiTier() !== 'full') return Promise.resolve({ ok: false,
+      why: 'This explanation names the company and its accounts, so it needs Explain a finding at the Full level.' });
     var fpTxt = '';
     try { fpTxt = fp ? _txvFingerprintText(fp) : ''; } catch (_) {}
     var prompt =
@@ -7941,34 +7942,31 @@
     // distinct in the demo capture). VLC-186: the tier now ALSO rides as the `level` body
     // field, which VALC checks against the purchased plan (AiController.planRefusal).
     // VLC-188, measured 2026-10-31: this prompt carries the real company, and that is allowed, because it only
-    // ever runs at Full (`wantAi = _txAiTier() === 'full'`, since 2026-07-06). Lower it and mask first.
+    // ever runs at Full (the tier check at the top of this function; the panel offers it only then). Lower it and
+    // mask first.
     // UI-280: through the one AI gate (ai-gate.js), which declares the feature, database and level (VLC-234) and
-    // checks AI is switched on for the installation. A refusal of any kind leaves the deterministic answer above
-    // standing on its own, as a failed call always did here.
+    // checks AI is switched on for the installation; a refusal comes back as the gate's sentence.
     var _txGate = _txAiGate();
-    (_txGate ? _txGate.text(prompt, { feature: 'explain', ctx: (window.RRV8 && RRV8.aiCtx) ? RRV8.aiCtx('txv', co, per) : '' })
-             : Promise.reject(new Error('ai-gate.js did not load'))).then(function (raw) {
-      if (gen !== _txAnalyzeGen) return;
-      // Strip the @@DOCS@@ line BEFORE rendering — leaving it in would print the
-      // token to the analyst, which is what happens when the extract runs after.
-      var doc = (window.RRV8 && RRV8.aiDocs) ? RRV8.aiDocs.extractDocs(raw) : { text: raw, slugs: [] };
-      var txt = doc.text;
-      var aiEl = document.getElementById('tx-analyzer-ai');
-      if (aiEl && txt) {
-        aiEl.hidden = false;
-        aiEl.innerHTML = '<div class="tx-analyzer-ai-lbl"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg>AI explanation</div>' + _txMd(txt);
-      }
-      // Strip lives INSIDE the answer block so it clears with it; a re-analyze
-      // replaces the strip rather than stacking a second one (stripId is fixed).
-      if (window.RRV8 && RRV8.aiDocs) RRV8.aiDocs.renderStrip(aiEl, txt ? doc.slugs : [], 'tx-analyzer-docs');
-      if (aiEl && txt && window.RRAI && RRAI.showSent) RRAI.showSent(aiEl, prompt);   // UI-255: last in the answer block
-      _txAnalyzeStatus('', '');
-    }).catch(function () {
-      if (gen !== _txAnalyzeGen) return;
-      if (window.RRV8 && RRV8.aiDocs) RRV8.aiDocs.renderStrip(null, [], 'tx-analyzer-docs');
-      _txAnalyzeStatus('', '');
-    }).then(function () { _txAnalyzeBusy = false; });
+    if (!_txGate) return Promise.resolve({ ok: false, why: 'The AI assistant did not load on this page. Reload the page and try again.' });
+    return _txGate.explain(prompt, { feature: 'explain', ctx: (window.RRV8 && RRV8.aiCtx) ? RRV8.aiCtx('txv', co, per) : '' })
+      .then(function (r) {
+        if (!r.ok) return { ok: false, why: r.why };
+        // Strip the @@DOCS@@ line before the panel shows it; ai-docs.js resolves the slugs against the allowlist.
+        var doc = (window.RRV8 && RRV8.aiDocs) ? RRV8.aiDocs.extractDocs(r.text) : { text: r.text, slugs: [] };
+        return { ok: true, text: doc.text, slugs: doc.slugs, prompt: r.prompt || prompt };
+      }, function () { return { ok: false, why: 'Could not reach AI just now. Try again in a moment.' }; });
   }
+  // UI-284: Transaction Variance's page context for the AI panel.
+  if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.register({
+    page: 'inventory-transactions',
+    context: function () { return { company: (_state && _state.activeCompany) || '', period: (_data && _data.period) || (_state && _state.period) || '' }; },
+    suggest: function () { return (_txNarrate && _txAiTier() === 'full') ? [{ text: TX_NARRATE_Q, feature: 'explain' }] : []; },
+    ask: function (q) {
+      if (q !== TX_NARRATE_Q || !_txNarrate) return null;
+      var a = _txNarrate;
+      return _txAnalyzeNarrate(a.co, a.per, a.lead, a.fix, a.fp);
+    }
+  });
   // DMAAI model routing (the analyzer's per-config table, `modules.*`) → look up
   // the expected AAI number, GL class, and account for a (company, order type,
   // doc type) so the recurrence card can name the exact DMAAI and confirm it

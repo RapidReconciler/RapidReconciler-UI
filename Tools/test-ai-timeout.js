@@ -11,7 +11,7 @@
  *     504, and '' for every other failure, so pages keep their own wording for those;
  *   - the shared explainer (_fetchErrorText, sidebar.js) shows the timeout sentence for a 504
  *     from the AI gateway and still escalates a 502;
- *   - the Full Perpetual Details page (asofAsk) shows the timeout sentence on a 504 and its old
+ *   - the Full Perpetual Details page (asofAskRun, the AI panel's path) shows the timeout sentence on a 504 and its old
  *     wording on any other failure.
  *
  * THE SOURCE IS NOT RETYPED. Each function is sliced out of its file and executed. The control
@@ -64,7 +64,7 @@ const sidebarSrc = read('sidebar.js');
 const EXPLAINER_SRC = ['_isValcArea', '_serverDetail', '_fetchErrorText']
   .map(function (n) { return slice(sidebarSrc, '\n  function ' + n + '(', 'sidebar.js'); }).join('\n');
 const asofSrc = read('inventory-asof.html');
-const ASOF_SRC = ['asofAsk', 'asofOffAnswer', 'asofAskRun'].map(function (n) { return slice(asofSrc, '\n  function ' + n + '(', 'inventory-asof.html'); }).join('\n');
+const ASOF_SRC = ['asofOffAnswer', 'asofAskRun'].map(function (n) { return slice(asofSrc, '\n  function ' + n + '(', 'inventory-asof.html'); }).join('\n');
 
 const SLOW = 'The AI took longer than 30 seconds to answer, so the request was stopped. Nothing is wrong with your data. Try again; a second try usually answers.';
 function err(status, serverMessage) {
@@ -85,18 +85,15 @@ function sandbox(mutate) {
   return sb;
 }
 
-// Drive the real asofAsk('calc') with the AI call rejecting as `e`; resolve with what it showed.
+// Drive the real asofAskRun('calc') (the AI panel's path since UI-284) with the AI call rejecting as `e`; resolve with
+// what the panel would show.
 function asofShows(e, mutate) {
   const sb = sandbox(mutate);
-  const shown = [];
-  sb._asofAiBusy = false; sb._asofLastAsk = null;
   sb.asofEffTier = function () { return 'full'; };
-  sb.asofAnswer = function (t, busy) { shown.push({ t: t, busy: busy }); };
   sb.asofAiExplain = function () { return Promise.reject(e); };
   sb.asofKeepSample = function () {};   // UI-255: the AI Assistant page's samples; not what this test is about
   vm.runInContext(ASOF_SRC, sb);
-  sb.asofAsk('calc');
-  return new Promise(function (res) { setTimeout(function () { res(shown[shown.length - 1] || { t: '' }); }, 20); });
+  return sb.asofAskRun('calc', null).then(function (r) { return { t: r.ok ? r.text : r.why }; });
 }
 
 (async function main() {
@@ -117,7 +114,7 @@ function asofShows(e, mutate) {
   const t502 = sb._fetchErrorText('api/v1/ai/explain', err(502, 'The AI request failed (x).'));
   ok(/failed while answering/.test(t502), 'an AI 502 still reads as a failure', t502);
 
-  console.log('\nFull Perpetual Details (asofAsk)');
+  console.log('\nFull Perpetual Details (asofAskRun)');
   let s = await asofShows(err(504, SLOW));
   ok(s.t === SLOW, 'a timed-out question shows the timeout sentence', s.t);
   s = await asofShows(err(502, 'The AI request failed (x).'));

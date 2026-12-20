@@ -183,11 +183,7 @@
   .cxv-aicard-read { color:var(--text); background:var(--bg-soft); border-radius:8px; padding:10px 12px; }
   .cxv-aicard-hint { display:block; margin-top:5px; font-size:13px; color:var(--text-muted); line-height:1.5; }
   .cxv-aicard-note { margin-top:8px; font-size:12.5px; color:var(--text-soft); background:var(--bg-soft); border-radius:8px; padding:8px 10px; }
-  .cxv-aicard-ai { margin-top:9px; padding-top:9px; border-top:1px solid var(--rule); display:flex; flex-direction:column; gap:4px; }
-  .cxv-aicard-ai.is-loading { color:var(--text-muted); font-style:italic; border-top-color:transparent; }
-  .cxv-aicard-ai b { color:var(--navy); }
-  .cxv-ai-remedy { margin:2px 0 0; padding-left:18px; }
-  .cxv-ai-remedy li { margin-bottom:3px; }
+  /* UI-284: .cxv-aicard-ai and .cxv-ai-remedy went with the Investigate read; the AI panel draws its answers. */
   /* Top row — What to do (left) beside the two fork actions stacked (right). */
   .cxv-toprow { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:0 0 18px; align-items:stretch; }
   @media (max-width:900px){ .cxv-toprow { grid-template-columns:1fr; } }
@@ -432,9 +428,9 @@
             <li class="is-adjust"><b>RR is off?</b> JDE ties &mdash; <b class="cxv-step-act">Adjust</b> to sync RR.</li>
           </ol>
         </div>
-        <button type="button" class="cxv-aicard-launch" id="cxvCauseLaunch" disabled>Investigate</button>
+        <!-- UI-284: the Investigate button and its AI body (#cxvCauseLaunch, #cxvCauseBody) left this card. With an
+             item focused, the RapidReconciler AI panel asks "Why doesn't this item tie?" (owner 2026-12-19). -->
       </div>
-      <div class="cxv-aicard-body" id="cxvCauseBody" hidden></div>
     </div>
     <div class="cxv-fork-stack" id="cxvFork" hidden>
       <div class="cxv-fork-lede">
@@ -455,7 +451,7 @@
       <div class="cxv-aicard is-sync">
         <div class="cxv-aicard-head">
           <div>
-            <div class="cxv-aicard-title"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg>RR is off</div>
+            <div class="cxv-aicard-title"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg>RR is off</div>
             <div class="cxv-aicard-sub">JDE ties &mdash; sync RR up to the cardex.</div>
           </div>
           <button type="button" class="cxv-aicard-launch" id="cxvSyncLaunch" disabled>Adjust</button>
@@ -1103,7 +1099,7 @@
     if(!_gate) return Promise.reject(new Error('the AI assistant did not load on this page; reload it'));
     return _gate.text(prompt, { feature:'explain' }).then(function(t){ return { text:t }; });
   }
-  var _cxAgg=null, _cxCauseGen=0;
+  var _cxAgg=null;
   // Aggregate the focused item's variance into one shape + a sync target lot.
   function _cxFocusAgg(){
     var rows=focusRows(); if(!rows.length) return null;
@@ -1132,28 +1128,28 @@
       + '. Reversible, logged; JDE unchanged.</div>';
   }
   function renderCxvCards(){
-    var syncBtn=document.getElementById('cxvSyncLaunch'), causeBtn=document.getElementById('cxvCauseLaunch'), srcBtn=document.getElementById('cxvSourceFix');
-    var syncBody=document.getElementById('cxvSyncBody'), causeBody=document.getElementById('cxvCauseBody');
-    if(!syncBtn||!causeBtn) return;
+    var syncBtn=document.getElementById('cxvSyncLaunch'), srcBtn=document.getElementById('cxvSourceFix');
+    var syncBody=document.getElementById('cxvSyncBody');
+    if(!syncBtn) return;
     var agg=_cxFocusAgg(); _cxAgg=agg;
-    [syncBody,causeBody].forEach(function(b){ if(b){ b.hidden=true; b.innerHTML=''; } });
+    // UI-284: the focused item decides the AI panel's suggested question.
+    if(window.RRV8 && RRV8.aiContext) RRV8.aiContext.changed();
+    if(syncBody){ syncBody.hidden=true; syncBody.innerHTML=''; }
     if(!agg || !agg.shape){
       // Tied-out item opened from Full Perpetual Details to align against a JDE
       // finding: RR shows no variance, but the analyst still needs to Adjust
       // Balances. Keep the adjust path LIVE (creating a variance is the point).
       if(agg && _focusIsOffWorklist()){
-        causeBtn.disabled=true; causeBtn.title='This item ties in RR — no variance to diagnose';
         if(srcBtn){ srcBtn.disabled=true; srcBtn.title='Nothing to record — RR shows this item in balance'; }
         syncBtn.disabled=false; syncBtn.title='Adjust balances — enter the correction that aligns RR to JDE';
         syncBody.hidden=false;
         syncBody.innerHTML='<div class="cxv-aicard-note">RapidReconciler shows this item <b>in balance</b>. You opened it from Full Perpetual Details to <b>adjust balances</b> &mdash; enter the beginning-balance correction that aligns RapidReconciler to what you found in JDE. Creating a variance here is expected; it&rsquo;s reversible and logged.</div>';
         return;
       }
-      syncBtn.disabled=true; causeBtn.disabled=true; if(srcBtn) srcBtn.disabled=true;
-      syncBtn.title=causeBtn.title = agg ? 'This item ties — nothing to validate' : 'Focus an item first';
+      syncBtn.disabled=true; if(srcBtn) srcBtn.disabled=true;
+      syncBtn.title = agg ? 'This item ties — nothing to validate' : 'Focus an item first';
       return;
     }
-    causeBtn.disabled=false; causeBtn.title='';
     // Fork A and Fork B are exclusive: once recorded as corrected-at-source, the RR
     // sync is off the table (RR clears it on refresh; an adjustment would mask it).
     var d=_cxDispoGet(agg);
@@ -1166,22 +1162,21 @@
       syncBody.hidden=false; syncBody.innerHTML=_cxSyncRest(agg);
     }
   }
+  // UI-284: the Investigate button's read, asked from the AI panel as "Why doesn't this item tie?" while an item with a
+  // variance is focused. Resolves { ok, text, slugs, prompt } or { ok: false, why }; never rejects.
+  var CX_WHY_Q='Why doesn\u2019t this item tie?';
   function _cxInvestigate(){
-    var a=_cxAgg; if(!a){ return; }
-    var body=document.getElementById('cxvCauseBody'), btn=document.getElementById('cxvCauseLaunch');
+    var a=_cxAgg;
+    if(!a || !a.shape) return Promise.resolve({ ok:false, why:'Focus an item with a cardex variance first; this question reads that item.' });
     var tier=(window.RRAI && RRAI.get('explain'))||'full';   // VLC-234: Explain a finding's level
     if(tier==='off'){
-      body.hidden=false;
-      // VLC-186 / VLC-234: each Off fact says who can change it. UI-280: in the gate's words (ai-gate.js offWhy),
-      // the one producer every page uses, followed by what still stands on this page.
-      body.innerHTML='<div class="cxv-aicard-note">'+esc(_gate ? _gate.offWhy('explain').why : '')
-        +' The tie-out check and the JDE validation step still stand.</div>';
-      return;
+      // VLC-186 / VLC-234: each Off fact says who can change it, in the gate's words (ai-gate.js offWhy).
+      return Promise.resolve({ ok:false, why:(_gate ? _gate.offWhy('explain').why : '')+' The tie-out check and the JDE validation step still stand.' });
     }
     var prompt=_cxPrompt(a, tier);
     // UI-255 piece 2: the same item at every level, kept for the AI Assistant page's examples. Built, never sent.
     if(window.RRAI && RRAI.keepSample) RRAI.keepSample('explain', RRAI.SAMPLE_PAGES.explain, function(l){ return _cxPrompt(a, l); });
-    _cxInvestigateSend(prompt, body, btn);
+    return _cxInvestigateSend(prompt);
   }
   // Investigate's prompt for one item at one level. Pure: the item's aggregate and the level in, the prompt out.
   function _cxPrompt(a, tier){
@@ -1209,30 +1204,28 @@
       + (window.RRV8 && RRV8.aiDocs ? RRV8.aiDocs.catalogPrompt('json', 'analyst') : '')
       + 'Respond with ONLY a JSON object: {"cause":"…","remedy":["…","…"]}';
   }
-  function _cxInvestigateSend(prompt, body, btn){
-    var gen=++_cxCauseGen, old=btn.textContent; btn.disabled=true; btn.textContent='Reading…';
-    body.hidden=false; body.innerHTML='<div class="cxv-aicard-ai is-loading">Reading this item&rsquo;s position…</div>';
-    aiExplain(prompt).then(function(r){
-      if(gen!==_cxCauseGen) return;
-      var o=null; try{ o=JSON.parse(String((r&&r.text)||'').replace(/^```json\s*|```$/g,'').trim()); }catch(_){}
-      var rem = Array.isArray(o&&o.remedy)
-        ? '<div><b>Remedy</b></div><ul class="cxv-ai-remedy">'+o.remedy.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>'
-        : ((o&&o.remedy)?'<div><b>Remedy</b> &mdash; '+esc(o.remedy)+'</div>':'');
-      var html = o
-        ? ('<div class="cxv-aicard-ai"><div><b>Likely cause</b> &mdash; '+esc(o.cause||'')+'</div>'+rem+'</div>')
-        : ('<div class="cxv-aicard-ai">'+esc(String((r&&r.text)||'No reading returned.'))+'</div>');
-      body.innerHTML=html;
-      // UI-8 "Learn more" strip. Slugs pass through the allowlist filter, so a
-      // model that invents one gets nothing rather than a broken link. Rendered
-      // into the card body, which a re-read replaces wholesale.
-      if(window.RRV8&&RRV8.aiDocs) RRV8.aiDocs.renderStrip(body, RRV8.aiDocs.filterSlugs(o&&o.docs), 'cxvDocStrip');
-      if(window.RRAI&&RRAI.showSent) RRAI.showSent(body, prompt);   // UI-255: what was sent, last in the card
-    }).catch(function(e){
-      if(gen!==_cxCauseGen) return;
-      if(window.RRV8&&RRV8.aiDocs) RRV8.aiDocs.renderStrip(null, [], 'cxvDocStrip');
-      body.innerHTML='<div class="cxv-aicard-note">Root-cause read unavailable ('+esc(e.message)+'). The variance figures in the scope strip above are unaffected.</div>';
-    }).then(function(){ btn.disabled=false; btn.textContent=old; });
+  // The JSON answer as the panel's plain text: the cause, then the two remedies. The doc slugs pass the allowlist
+  // (ai-docs.js filterSlugs), so an invented one never becomes a link; the panel draws the strip and "What was sent".
+  function _cxInvestigateSend(prompt){
+    return aiExplain(prompt).then(function(r){
+      var raw=String((r&&r.text)||'');
+      var o=null; try{ o=JSON.parse(raw.replace(/^```json\s*|```$/g,'').trim()); }catch(_){}
+      if(!o) return { ok:true, text:raw||'No reading returned.', slugs:[], prompt:prompt };
+      var rem = Array.isArray(o.remedy) ? o.remedy.map(function(x){ return '- '+x; }).join('\n') : (o.remedy ? '- '+o.remedy : '');
+      var text = 'Likely cause: '+(o.cause||'') + (rem ? '\n\nRemedy\n'+rem : '');
+      var slugs = (window.RRV8&&RRV8.aiDocs&&RRV8.aiDocs.filterSlugs) ? RRV8.aiDocs.filterSlugs(o.docs) : [];
+      return { ok:true, text:text, slugs:slugs, prompt:prompt };
+    }, function(e){
+      return { ok:false, why:'The root-cause read is unavailable ('+((e&&e.message)||'no answer')+'). The variance figures in the scope strip are unaffected.' };
+    });
   }
+  // UI-284: cardex variance's page context for the AI panel.
+  if(window.RRV8 && RRV8.aiContext) RRV8.aiContext.register({
+    page:'inventory-cardex-variance',
+    context:function(){ var a=_cxAgg; return a ? { company:a.co||'', focus:(a.item!=null ? 'Item '+a.item : '') } : {}; },
+    suggest:function(){ return (_cxAgg && _cxAgg.shape) ? [{ text:CX_WHY_Q, feature:'explain' }] : []; },
+    ask:function(q){ return q===CX_WHY_Q ? _cxInvestigate() : null; }
+  });
   function _cxDraftSync(){
     var a=_cxAgg; if(!a||!a.tgt){ toast('Focus an item first.'); return; }
     openAdjust(a.tgt.ItemID);   // opens the panel, fields prefilled to current; the analyst types the correction
@@ -1861,7 +1854,6 @@
   document.getElementById('adjVarQty').addEventListener('input',function(){ _cxAdjOnVariance('q'); });
   document.getElementById('adjVarAmt').addEventListener('input',function(){ _cxAdjOnVariance('a'); });
   document.getElementById('adjConfirm').addEventListener('click',confirmAdjust);
-  document.getElementById('cxvCauseLaunch').addEventListener('click',_cxInvestigate);
   document.getElementById('cxvSyncLaunch').addEventListener('click',_cxDraftSync);
   // Source-fix disposition (delegated — the Fork-A panel is rebuilt on each render).
   (function(){

@@ -150,7 +150,10 @@ const NEEDS = [
     { what: 'loads ai-docs.css',  re: /<link[^>]+href=["']ai-docs\.css["']/ },
     { what: 'asks for slugs',     re: /(?:aiDocs\.catalogPrompt|_aiDocCatalogPrompt)\s*\(/ },
     { what: 'validates slugs',    re: /(?:aiDocs\.(?:extractDocs|filterSlugs)|_aiExtractDocs|_aiFilterDocSlugs)\s*\(/ },
-    { what: 'renders the strip',  re: /(?:aiDocs\.renderStrip|_aiRenderDocStrip)\s*\(/ }
+    // UI-284: or hands its slugs to the AI panel, which renders the strip (ai-launcher.js): a page that registers a
+    // producer with RRV8.aiContext and answers with `slugs`.
+    { what: 'renders the strip',  re: { test: (s) => /(?:aiDocs\.renderStrip|_aiRenderDocStrip)\s*\(/.test(s)
+                                          || (/RRV8\.aiContext\.register\s*\(/.test(s) && /\bslugs\s*:/.test(s)) } }
 ];
 
 const pages = fs.readdirSync(RRV8).filter(f => /\.html$/i.test(f)).sort();

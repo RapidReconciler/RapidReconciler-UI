@@ -100,9 +100,7 @@
   /* AI-led verdict card — leads the page. */
   .ai-card { border-color: #d9e2f2; background: linear-gradient(180deg, #fbfcff 0%, var(--bg-card) 60%); margin-top: 18px; }
   .ai-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
-  .ai-spark { width: 18px; height: 18px; color: var(--blue); flex-shrink: 0; }
   .ai-title { font-family: 'Source Sans 3', sans-serif; font-weight: 800; font-size: 14px; color: var(--navy); }
-  .ai-tier { margin-left: auto; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--text-muted); background: var(--bg-soft); border: 1px solid var(--rule); border-radius: 999px; padding: 2px 9px; }
   .ai-lead { margin-top: 14px; font-size: 14px; line-height: 1.55; color: var(--text); }
   .ai-lead[hidden] { display: none; }
   .ai-actions { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
@@ -110,8 +108,6 @@
   .ai-pill { border: 1px solid var(--blue); background: var(--blue-pale); color: var(--blue); border-radius: 999px; padding: 7px 15px; font-family: inherit; font-weight: 800; font-size: 12.5px; cursor: pointer; }
   .ai-pill:hover:not(:disabled) { background: #dbe8ff; }
   .ai-pill:disabled { opacity: .5; cursor: default; }
-  .ai-answer { margin-top: 12px; font-size: 13.5px; line-height: 1.6; color: var(--text-soft); background: var(--bg-soft); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; white-space: pre-wrap; }
-  .ai-answer[hidden] { display: none; }
 
   /* Verdict banner (inside the AI card). */
   .verdict { display: flex; align-items: center; gap: 14px; border-radius: 12px; padding: 16px 18px; border: 1px solid var(--rule); background: var(--bg-soft); }
@@ -229,12 +225,11 @@
         <span class="scope-item"><span class="scope-k">Company</span><span class="scope-v" id="scopeCo">&mdash;</span></span>
       </div>
 
-      <!-- ===== AI-led verdict (leads the page) ===== -->
+      <!-- ===== The verdict (leads the page). UI-284: computed only; its title is "Model check" (owner 2026-12-19).
+           The AI's assessment of the exclusions is a question in the RapidReconciler AI panel (ai-launcher.js). ===== -->
       <section class="card ai-card" id="verdictCard">
         <div class="ai-head">
-          <svg class="ai-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg>
-          <span class="ai-title">RapidReconciler AI</span>
-          <span class="ai-tier" id="aiTier">Full</span>
+          <span class="ai-title">Model check</span>
         </div>
         <div class="verdict" id="verdictBanner">
           <span class="verdict-dot" aria-hidden="true"></span>
@@ -244,7 +239,6 @@
           </div>
         </div>
         <div class="ai-lead" id="aiLead" hidden></div>
-        <div class="ai-answer" id="aiAnswer" hidden></div>
       </section>
 
       <!-- ===== Excluded GL classes (surfaced only when there are any) ===== -->
@@ -774,23 +768,18 @@
   // on, which means one recording position answers for all of them.
   // UI-280: through the one AI gate (ai-gate.js), so the health check, the Off states and their sentences are the
   // ones every page shows. No `fetch` is passed: this page's rrFetch drops `opts.query`, and the gate's health
-  // call needs its database query, so the gate talks to VALC itself. Resolves the text; rejects with the gate's
-  // sentence on `err.aiWhy`.
+  // call needs its database query, so the gate talks to VALC itself. UI-284: asked from the AI panel only
+  // (assessExclusions below).
   var _gate = (window.RRV8 && RRV8.aiGate) ? RRV8.aiGate({ activeDb: activeDb }) : null;
   if (!_gate) console.error('[model-review] RRV8.aiGate is missing: ai-gate.js did not load. The AI read says so on the page.');
   var GATE_MISSING = 'The AI assistant did not load on this page. Reload the page; if this persists, contact rrsupport@getgsi.com.';
-  function _aiExplain(prompt, ctx) {
-    if (!_gate) { var e = new Error(GATE_MISSING); e.aiWhy = GATE_MISSING; return Promise.reject(e); }
-    return _gate.text(prompt, { feature: 'explain', ctx: ctx });
-  }
-
   // The verdict banner + AI band. CLEAN (no excluded classes) is quiet/green with
   // no work to do; ISSUE (>0) surfaces the excluded classes and the AI read.
   function renderVerdict() {
-    var tierEl = $('aiTier'); if (tierEl) tierEl.textContent = (window.RRAI && RRAI.label) ? RRAI.label(_aiTier()) : 'Full';
+    // UI-284: the tier pill and the AI answer left the card; the panel (ai-context.js) asks about the exclusions.
     var n = glClassCount();
     var banner = $('verdictBanner'), title = $('verdictTitle'), sub = $('verdictSub');
-    var exCard = $('excludedCard'), lead = $('aiLead'), ans = $('aiAnswer');
+    var exCard = $('excludedCard'), lead = $('aiLead');
 
     // Read failed and no count came back from the endpoint either: the verdict is
     // UNKNOWN. Saying so beats the two wrong alternatives — a green "nothing to
@@ -803,7 +792,6 @@
       if (exCard) exCard.hidden = true;
       if (lead) { lead.hidden = true; lead.textContent = ''; }
       // #aiActions was written here; retired 2026-09-14 (id exists in no file, write was guarded into nothing)
-      if (ans) ans.hidden = true;
       return;
     }
     if (n < 0) {   // still loading
@@ -819,7 +807,6 @@
       if (exCard) exCard.hidden = true;
       if (lead) { lead.hidden = true; lead.textContent = ''; }
       // #aiActions was written here; retired 2026-09-14 (id exists in no file, write was guarded into nothing)
-      if (ans) ans.hidden = true;
       return;
     }
     // ISSUE — banner HIDDEN while any exclusion is still unreviewed. Owner
@@ -857,10 +844,8 @@
     renderAiBand();
   }
 
-  // Deterministic AI lead (instant, no AI call) + en/disable the assess pill by
-  // tier/data. Only meaningful in the ISSUE state (called from renderVerdict).
+  // The computed lead (no AI call). Only meaningful in the ISSUE state (called from renderVerdict).
   function renderAiBand() {
-    var off = _aiTier() === 'off';
     var s = _exclSummary(), lead = $('aiLead');
     if (lead) {
       if (!s.groups.length) { lead.hidden = true; }
@@ -872,9 +857,7 @@
         // been accepted tells the analyst nothing about the work left, and on a
         // company whose reviewed rows were all zero-value it actively misleads:
         // the row count moves, the exposure does not.
-        // No "ask AI" call to action — the read below runs on its own now, so
-        // inviting a press on a button that no longer exists was the first thing
-        // to go stale when the assess pill was retired.
+        // No "ask AI" call to action: the assessment is a suggested question in the AI panel (UI-284).
         lead.textContent = p.openAmt === 0
           ? (p.totalAmt === 0
               ? 'Every excluded slice has been reviewed and none holds on-hand value — nothing is missing from reconciliation.'
@@ -888,13 +871,9 @@
             + ' a slice holding value is real inventory outside the reconciliation.';
       }
     }
-    // #aiActions was written here; retired 2026-09-14 (id exists in no file, write was guarded into nothing)
-    if (off) { var a = $('aiAnswer'); if (a) a.hidden = true; return; }
-    // Owner 2026-08-07: the AI should assess the exclusions on its own rather than
-    // waiting behind a button nobody has a reason not to press. Fires once per
-    // (tier, scoped exclusion set) — the signature guard keeps a re-render, a
-    // company switch and a tier flip from re-billing the same question.
-    if (_r3Loaded && _r3Groups.length) autoAssess();
+    // UI-284: the AI's assessment ran here on its own (owner 2026-08-07) and wrote #aiAnswer. It is the panel's
+    // suggested question now (owner 2026-12-19: automatic reads move into the panel), so a page load bills nothing.
+    if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.changed();
   }
 
   // DMAAI grounding note (UI-38 consolidation): the model-DMAAI (4152) policy is
@@ -909,30 +888,14 @@
   // what to do about each. Basic = one-line materiality read; Enhanced/Full = up to
   // four lines, worst by value first.
   //
-  // Re-asks when the SIGNATURE changes: tier, scoped company, the slice set, or a
-  // recorded verdict. Verdicts belong in it — a read that still names an accepted
-  // slice as the top concern is stale the moment the analyst answers it — but that
-  // makes every dropdown a candidate re-ask, so the fire is debounced and a run of
-  // verdicts settles into one call. A plain repaint changes nothing and must not
-  // re-bill.
-  var _autoSig = null, _autoTimer = null;
-  function autoAssess() {
-    if (!_r3Groups.length) return;
-    var sig = _aiTier() + '|' + (_company || 'all') + '|'
-            + _r3Groups.map(function (g) {
-                var rev = _r3Reviews[g.key];
-                return g.key + ':' + g.items + ':' + g.amount.toFixed(2) + ':' + ((rev && rev.status) || '');
-              }).join(',');
-    if (sig === _autoSig) return;
-    _autoSig = sig;
-    clearTimeout(_autoTimer);
-    _autoTimer = setTimeout(assessExclusions, 1200);
+  // UI-284: it ran on its own whenever the tier, company, slices or a verdict changed. It runs when the reader asks it
+  // in the AI panel now; the prompt below is unchanged.
+  function assessQuestion() {
+    var p = _exclProgress();
+    return p.openClasses === 1 ? 'Should I work the excluded GL class still to review?'
+      : 'Which of the ' + p.openClasses + ' excluded GL classes still to review should I work first?';
   }
-  function assessExclusions() {
-    if (_aiTier() === 'off') return;
-    if (!_r3Groups.length) return;
-    var ans = $('aiAnswer');
-    if (ans) { ans.hidden = false; ans.textContent = 'Thinking…'; }
+  function assessPrompt() {
     var basic = _aiTier() === 'grounded';
     var scrub = RRAI.masks(_aiTier());
     var who = _company ? (scrub ? 'the entity under review' : ('Company ' + _company)) : 'all companies';
@@ -955,20 +918,28 @@
       (basic
         ? 'TASK: in ONE sentence under 45 words, say whether the amount still without a verdict is worth working now and what the first move is. Quote the figures above exactly as given; never add two of them together into a new total.'
         : 'TASK: at most four lines, each beginning "- " and under about 30 words, worst by value first. Per line: the slice, which reading fits it, the action. Drop any line that does not change what the analyst does next. Where a slice already carries a verdict that its own figures now contradict, that line earns one of the four whatever its value — a decision made when nothing was at stake is the one thing the table cannot show.') + reg;
-    // No period on this surface — the model review is not period-scoped — so the key
-    // is (surface, tier, company). The tier matters: `basic` and `scrub` each select a
-    // different TASK block above, so one company yields three different answers.
-    _aiExplain(prompt, (window.RRV8 && RRV8.aiCtx)
-      ? RRV8.aiCtx('modelexcl-' + _aiTier(), _company, '') : '').then(function (txt) {
-      if (ans) ans.textContent = txt;
-      if (ans && txt && window.RRAI && RRAI.showSent) RRAI.showSent(ans, prompt);   // UI-255
-    }).catch(function (err) {
-      // UI-280: the gate's sentence (Off, not configured, timeout, refusal, empty answer); the old wording only for
-      // a failure the gate never saw.
-      if (ans) ans.textContent = (err && err.aiWhy) || (window.RRV8 && RRV8.aiTimeout && RRV8.aiTimeout(err))
-        || (window.RRV8 && RRV8.aiRefusal && RRV8.aiRefusal(err)) || 'Could not reach AI just now. Try again in a moment.';
-    });
+    return prompt;
   }
+  // The assessment, asked from the panel. Resolves { ok, text, slugs, prompt } or { ok: false, why }; never rejects.
+  // No period on this surface (the model review is not period-scoped), so the replay key is (surface, tier, company).
+  function assessExclusions() {
+    if (!_gate) return Promise.resolve({ ok: false, why: GATE_MISSING });
+    if (_aiTier() === 'off') return Promise.resolve({ ok: false, why: _gate.offWhy('explain').why });
+    if (!_r3Groups.length) return Promise.resolve({ ok: false, why: 'No GL class is excluded from the model in this scope, so there is nothing to assess.' });
+    var prompt = assessPrompt();
+    var ctx = (window.RRV8 && RRV8.aiCtx) ? RRV8.aiCtx('modelexcl-' + _aiTier(), _company, '') : '';
+    return _gate.explain(prompt, { feature: 'explain', ctx: ctx }).then(function (r) {
+      return r.ok ? { ok: true, text: r.text, slugs: [], prompt: r.prompt || prompt } : { ok: false, why: r.why };
+    }, function () { return { ok: false, why: 'Could not reach AI just now. Try again in a moment.' }; });
+  }
+  // UI-284: Model review's page context for the AI panel. While a slice is still to review, the assessment is the
+  // suggested question; any other question takes the panel's default path.
+  if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.register({
+    page: 'accounting-model-review',
+    context: function () { return { company: _company || '' }; },
+    suggest: function () { return (_r3Loaded && _r3Groups.length && _exclProgress().openClasses) ? [{ text: assessQuestion(), feature: 'explain' }] : []; },
+    ask: function (q) { return (_r3Groups.length && q === assessQuestion()) ? assessExclusions() : null; }
+  });
 
   // Header key line: "Your model table is 4152 <doc type>". The doc type is the
   // company's AAIDocType (RCompanies), carried per row on the baseline — one

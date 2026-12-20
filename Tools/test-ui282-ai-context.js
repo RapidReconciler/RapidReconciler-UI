@@ -19,6 +19,7 @@
  *       under the admin feature; reading its context chooses no company
  *   T1  In Transit routes a view with an assistant to itAskRun and one without to the default path
  *   F1  As Of asks the free-text path
+ *   F2  As Of suggests its two former Ask-card chips and asks each on its own path (UI-284)
  *
  * MUTATION CONTROLS: dropping the suggestion cap must turn S1 red; the default path ignoring the producer's feature
  * must turn A2 red; Home sending the analyst to the accountant's builder must turn H1 red.
@@ -42,7 +43,10 @@ function producerBlock(file, page) {
 }
 const HOME_BLOCK = producerBlock('home.html', 'home');
 const TRANSIT_BLOCK = producerBlock('transit.html', 'transit');
-const ASOF_BLOCK = producerBlock('inventory-asof.html', 'inventory-asof');
+// UI-284: As Of's two suggested questions are a constant just above its registration.
+const ASOF_Q_LINE = (read('inventory-asof.html').match(/\n  const ASOF_Q = [^\n]*/) || [''])[0];
+if (!ASOF_Q_LINE) { console.log('HARNESS BROKEN: inventory-asof.html has no ASOF_Q'); process.exit(1); }
+const ASOF_BLOCK = ASOF_Q_LINE + '\n' + producerBlock('inventory-asof.html', 'inventory-asof');
 
 // A sandbox with the registry loaded. level: what RRAI.get answers; explain records what the default path sends.
 function sandbox(ctxSrc, opts) {
@@ -196,7 +200,14 @@ async function run(srcs) {
     vm.runInContext(srcs.asof, sb, { filename: 'inventory-asof.html:producer' });
     const c = C.current(); const r = await C.ask('how much?');
     check('F1', 'As Of asks the free-text path with its company and period',
-      r.text === 'F' && JSON.stringify(calls) === JSON.stringify(['null:how much?']) && c.company === '90004' && c.period === 'Sep 2026', JSON.stringify({ calls, c })); }
+      r.text === 'F' && JSON.stringify(calls) === JSON.stringify(['null:how much?']) && c.company === '90004' && c.period === 'Sep 2026', JSON.stringify({ calls, c }));
+    // F2 (UI-284): the Ask card's two chips are the panel's suggestions, each asked on its own path.
+    const sugg = C.suggestions().map((x) => x.text);
+    calls.length = 0;
+    await C.ask('How are we trending?'); await C.ask('How is perpetual inventory calculated?');
+    check('F2', 'As Of suggests its two former Ask-card chips and asks each on its own path',
+      JSON.stringify(sugg) === JSON.stringify(['How are we trending?', 'How is perpetual inventory calculated?'])
+      && JSON.stringify(calls) === JSON.stringify(['trend:How are we trending?', 'calc:How is perpetual inventory calculated?']), JSON.stringify({ sugg, calls })); }
 }
 
 function mutate(src, from, to, what) {

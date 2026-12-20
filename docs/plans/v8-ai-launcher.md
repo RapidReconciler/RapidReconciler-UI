@@ -499,6 +499,31 @@ holds them.
 **Measured layout (headless Chrome, Home's real bar markup and CSS, 2026-12-20):** at 1280 wide the launcher ends
 the row after View; at 1024 it wraps to a second row, as the wider University pill did at that width.
 
+### Step 5a (UI-284): Model review, Cardex, Transaction Variance, As Of
+
+No page calls the AI on load any more; each read is a suggested question in the panel.
+
+| Where | Old text | New text |
+|---|---|---|
+| Model review card head | "RapidReconciler AI" + tier pill (Basic/Enhanced/Full) | "Model check" |
+| Model review, AI read under the lead | ran on its own; "Thinking…" then the assessment | removed from the card |
+| Panel suggestion, Model review (a slice still to review) | none | "Which of the N excluded GL classes still to review should I work first?" / one class: "Should I work the excluded GL class still to review?" |
+| Panel answer, Model review, nothing excluded | none | "No GL class is excluded from the model in this scope, so there is nothing to assess." |
+| Cardex "What to do" card | "Investigate" button, "Reading…", "Reading this item's position…", "Root-cause read unavailable (…). The variance figures in the scope strip above are unaffected." | button removed |
+| Panel suggestion, Cardex (an item with a variance focused) | none | "Why doesn't this item tie?" |
+| Panel answer, Cardex | Likely cause — … / Remedy bullets (in the card) | "Likely cause: …" then "Remedy" and two "- " bullets |
+| Panel answer, Cardex, no item | none | "Focus an item with a cardex variance first; this question reads that item." |
+| Panel answer, Cardex, read failed | see above | "The root-cause read is unavailable (…). The variance figures in the scope strip are unaffected." |
+| Cardex "RR is off" card | sparkle icon | sync-arrows icon |
+| Transaction Variance analyzer body | "AI explanation" block at Full | removed |
+| Transaction Variance Findings title | sparkle icon | no icon |
+| Panel suggestion, Transaction Variance (Full only, mapping finding) | none | "Explain the mapping fix for this slice" |
+| Panel answer, Transaction Variance below Full | none | "This explanation names the company and its accounts, so it needs Explain a finding at the Full level." |
+| As Of top row | Ask card ("RapidReconciler AI", two chips, "Have a question? Just ask.") beside the optimizer | removed; the Residual noise strip spans the row |
+| Panel suggestions, As Of | none | "How are we trending?", "How is perpetual inventory calculated?" |
+| RR University: Full Perpetual Details, "Asking RapidReconciler AI" | "The RapidReconciler AI card answers questions about the figures on this page." + the three card controls | how perpetual is calculated, in prose; then "The RapidReconciler AI button at the bottom right opens a panel beside the grid…", its two questions, and "Type any other question in the panel and press Enter." |
+| Same guide, Residual noise | "The card on the right sets these rows aside" | "The Residual noise strip at the top of the page sets these rows aside" |
+
 ## Suggested order
 
 1. Route the five pages through `ai-gate.js` (no visible change beyond consistent

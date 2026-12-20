@@ -7,7 +7,7 @@
  * loaded grid's aggregates, so the model answered "there is no prior period here to trend against" on a page with
  * 9 periods of history. Same words, two answers, depending on whether they were clicked or typed.
  *
- * This slices the SHIPPED asofAsk() and everything it calls out of inventory-asof.html and runs it, with the
+ * This slices the SHIPPED asofAskRun() (the AI panel's path since UI-284) and everything it calls out of inventory-asof.html and runs it, with the
  * agent routes stubbed. The assertions read the prompt that reaches POST api/v1/ai/explain, which is what the
  * model sees.
  *
@@ -86,7 +86,6 @@ function load(page) {
     asofScopeText: () => 'Co ' + st.company,
     asofFacts: () => 'GRID-FACTS: total on-hand value $17,000,000.00',
     asofEffTier: () => 'full',
-    asofAnswer: (txt, loading) => { if (!loading) st.answers.push(txt); },
     _ensureSolo: () => st.company,
     reconciliationFilterFromSession: () => ({ companies: [st.company] }),
     rrFetch: (area, opts) => {
@@ -98,20 +97,20 @@ function load(page) {
       // UI-280: no AI route here. The AI call goes through the page's one gate below; a direct POST is a regression.
       return Promise.reject(new Error('unexpected route ' + area));
     },
-    // UI-280: the page's gate (RRV8.aiGate in ai-gate.js, whose own suites test it). Records what asofAsk sends.
+    // UI-280: the page's gate (RRV8.aiGate in ai-gate.js, whose own suites test it). Records what asofAskRun sends.
     _asofGate: { text: (prompt) => { st.prompts.push(prompt); return Promise.resolve('answer'); }, offWhy: () => ({ why: 'off' }) },
     ASOF_GATE_MISSING: 'the gate did not load',
   };
   vm.createContext(sb);
-  // UI-255: asofAsk also keeps the AI Assistant page's samples through asofKeepSample.
-  const src = 'let _asofAiBusy = false;\nlet _asofLastAsk = null;\nlet _asofSampleTier = null;' + cacheDecl(page) + '\n'
+  // UI-255: asofAskRun also keeps the AI Assistant page's samples through asofKeepSample. UI-284: the AI panel asks
+  // through asofAskRun; the Ask card's painter (asofAsk) is gone, so the answer is what asofAskRun resolves.
+  const src = 'let _asofSampleTier = null;' + cacheDecl(page) + '\n'
     + ['formatPeriod', 'curMoney', 'asofScrub', 'asofMasker', 'asofHistoryBlock', 'asofTrendPrompt', 'asofFreeTextPrompt', 'asofTrendData',
-       'asofAiExplain', 'asofKeepSample', 'asofOffAnswer', 'asofAskRun', 'asofAsk'].map((n) => extractFn(page, n)).join('\n')
+       'asofAiExplain', 'asofKeepSample', 'asofOffAnswer', 'asofAskRun'].map((n) => extractFn(page, n)).join('\n')
     + '\n' + extractFn(page, 'loadAsOfPeriodHistory', 'async function ')
     + '\n' + extractFn(page, 'loadAsOfValueBridge', 'async function ');
   vm.runInContext(src, sb, { filename: 'inventory-asof.html:ask' });
-  // asofAsk returns nothing; wait for its chain (and the busy flag) to settle.
-  const ask = async (kind, text) => { sb.asofAsk(kind, text); await new Promise((r) => setTimeout(r, 30)); };
+  const ask = async (kind, text) => { const r = await sb.asofAskRun(kind, text); st.answers.push(r.ok ? r.text : r.why); };
   return { st, ask };
 }
 const blockOf = (p) => {
