@@ -688,7 +688,7 @@
       </div>
       <ul class="adm-day-list" id="admDayList"><li class="adm-day-empty">Checking&hellip;</li></ul>
       <!-- UI-284: the Explain answer panel (#adminAnsPanel) went to the RapidReconciler AI panel, which offers each day
-           item as "Explain: <item>". -->
+           item as a question (_homeAdminQ, UI-286). -->
     </section>
     <!-- Admin showcase tier — FOUR equal-height cards you act on: Licensing
          (alert-led) · Team & access · Activity log · Troubleshooting (UI-209,
@@ -15632,7 +15632,9 @@
     context: function () {
       var role = _viewRole(), sv = _curSubView() || '';
       var one = role === 'accountant' && (sv === 'account' || sv === 'perpetual' || sv === 'audit');
-      return { view: role, tab: sv, period: _briefScope().period || '', company: (one && _acctGlScopeCo != null) ? String(_acctGlScopeCo) : '' };
+      // UI-286: the working period is the accountant's and the analyst's; the admin view has none to show or send.
+      return { view: role, tab: sv, period: role === 'admin' ? '' : (_briefScope().period || ''),
+               company: (one && _acctGlScopeCo != null) ? String(_acctGlScopeCo) : '' };
     },
     // UI-284: built from page state, no AI call (decision 12).
     suggest: function () { return _homeSuggestions(); },
@@ -15666,7 +15668,14 @@
   function _homeQWhy(co) { return 'Why is Company ' + co + ' out of balance?'; }
   var HOME_Q_NEXT_RE = /^What\u2019s the next step for Company (\S+)\?$/;
   function _homeQNext(co) { return 'What\u2019s the next step for Company ' + co + '?'; }
-  function _homeAdminQ(it) { return 'Explain: ' + it.band + ' \u2014 ' + it.text; }
+  // UI-286 (owner 2026-12-20, "Fix all three"): "Explain: <band> — <item>" read like a label. A problem shaped
+  // "<name>: <detail>" asks what is wrong with it; anything else (Licensing "45 days left", a to-do) names its band.
+  function _homeAdminQ(it) {
+    var text = String(it.text || '').replace(/[.?!\s]+$/, '');
+    var m = (it.state === 'attention' || it.state === 'watch') && /^([^:]{1,40}):\s*\S/.exec(text);
+    return m ? 'What\u2019s wrong with ' + m[1].trim() + ', and what should I do?'
+      : it.band + ': ' + text + '. What should I do?';
+  }
   function _homeAdminItemFor(q) {
     for (var i = 0; i < _admDayItems.length; i++) if (_homeAdminQ(_admDayItems[i]) === q) return _admDayItems[i];
     return null;
@@ -16124,7 +16133,7 @@
   }
   // ---- The administrator's questions (UI-284: asked from the AI panel) -------------------
   // Grounded in the SAME admin bands and health chips the day list reads. Each day item is a suggested question
-  // ("Explain: <item>"); a typed question takes the same path. Tier-gated by the admin feature.
+  // (_homeAdminQ); a typed question takes the same path. Tier-gated by the admin feature.
   function _adminAskRun(q) {
     q = (q != null ? String(q) : '').trim();
     if (!q) return Promise.resolve({ ok: false, why: 'Type a question first.' });

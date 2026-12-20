@@ -48,9 +48,11 @@
       return f.replace(/\.html?$/i, '');
     } catch (_) { return ''; }
   }
+  // UI-286: config.js puts the database's category on the tab ("[DEV] ", "[QA] "); the strip above the page already
+  // says so, and the panel's context line and the prompt are about the page, so the tag comes off here.
   function pageTitle() {
     var t = String((document && document.title) || '');
-    return t.replace(/\s*(—|&mdash;|-)\s*RapidReconciler\s*$/i, '').trim() || pageKey();
+    return t.replace(/^\s*\[[^\]\n]{1,16}\]\s*/, '').replace(/\s*(—|&mdash;|-)\s*RapidReconciler\s*$/i, '').trim() || pageKey();
   }
   function activeDbName() {
     try { var a = window.RRDB && RRDB.active && RRDB.active(); return (a && a.n) || ''; } catch (_) { return ''; }
