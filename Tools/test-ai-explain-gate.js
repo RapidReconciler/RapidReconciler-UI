@@ -10,8 +10,9 @@
  *
  * ⛔ THE OWNER'S RULING IS THE THING UNDER TEST: "stay visible and say why it is
  * unavailable." The two off-states are DIFFERENT FACTS and the producer must not
- * merge them. `tier-off` is the user's own choice at the sidebar AI dock and reads
- * as reversible. `not-configured` is GSI-side, the customer cannot act on it, and
+ * merge them. An Off level names who can change it (the gate's aiOffWhy; until
+ * UI-281, 2026-12-19, `tier-off` named the sidebar AI dock, since removed).
+ * `not-configured` is GSI-side, the customer cannot act on it, and
  * it has to name the reason -- hiding a feature the customer pays for reads as a
  * missing feature and tells nobody who to ask.
  *
@@ -19,7 +20,7 @@
  * sentence meant to be RENDERED. G6 asserts it is non-empty and distinct per
  * reason, because a reason with no sentence is a gate whose message goes nowhere.
  *
- *   G1  tier off        -> ok:false, reason 'tier-off', and NO request is made
+ *   G1  level off       -> ok:false, reason 'off', and NO request is made
  *   G2  configured:false-> ok:false, reason 'not-configured', and NO explain POST
  *   G3  available       -> ok:true with the text, and the POST carries the prompt
  *   G4  a health call that FAILS is not reported as "switched off"
@@ -104,11 +105,11 @@ async function suite(source, label) {
   failures = 0; reds = [];
   console.log(label + '\n');
 
-  // G1 -- the user's own off switch
+  // G1 -- a level that is Off (the plan and feature are not known to be)
   let m = mk({ tier: 'off' }, source);
   let r = await m.sb.__x('p');
   check('G1 tier off -> ok:false', r.ok, false);
-  check('G1 reason is tier-off', r.reason, 'tier-off');
+  check('G1 reason is off (UI-281: no browser switch, so no tier-off)', r.reason, 'off');
   check('G1 NOTHING is requested when the tier is off', m.calls.length, 0);
 
   // G2 -- the GSI-side switch
@@ -145,7 +146,7 @@ async function suite(source, label) {
   // G6 -- the sink. A reason with no sentence is a gate that reports nowhere.
   const offWhy = (await mk({ tier: 'off' }, source).sb.__x('p')).why;
   const cfgWhy = (await mk({ tier: 'full', health: { configured: false } }, source).sb.__x('p')).why;
-  check('G6 tier-off carries a sentence', !!(offWhy && offWhy.length > 20), true);
+  check('G6 an Off level carries a sentence', !!(offWhy && offWhy.length > 20), true);
   check('G6 not-configured carries a sentence', !!(cfgWhy && cfgWhy.length > 20), true);
   check('G6 the two sentences are DIFFERENT', offWhy !== cfgWhy, true);
   check('G6 not-configured names who to ask', /GSI/.test(cfgWhy || ''), true);

@@ -291,7 +291,8 @@ async function run(page, docs, gate, config, log) {
         c('C2 an administrator\'s Off names that', /turned off for this database/.test(sb.el('acctAiGreeting').textContent), true);
         sb.RRAI.featureOff = () => false;
         api.setAsstTier();
-        c('C3 this browser\'s own Off reads as Home\'s card does', sb.el('acctAiGreeting').textContent, 'Switched off. Turn AI on for reconciliation help.');
+        // UI-281 (owner 2026-12-19): no browser switch any more, so an Off that is neither plan nor feature names none.
+        c('C3 an Off that is neither plan nor feature names no switch', /Turn AI on|switched off/i.test(sb.el('acctAiGreeting').textContent), false);
         sb.RRAI.get = () => 'full'; sb.__role = 'analyst';
         api.setAsstTier();
         c('C4 on: the analyst\'s card is the RR Analyst Assistant, box open', [sb.el('aiAsstName').textContent, sb.el('aiAnsLabel').textContent, sb.el('acctAskInput').disabled],
@@ -332,7 +333,7 @@ arm('no data-access line', 'page', "      + (G.dataAccessLine ? G.dataAccessLine
 arm('the doc catalog not scoped to In Transit', 'page', "RRV8.aiDocs.catalogPrompt('token', role, 'it')", "RRV8.aiDocs.catalogPrompt('token', role)");
 arm('Home\'s catalog defaults to In Transit', 'docs', "module = module || 'inv';", "module = module || 'it';");
 arm('In Transit guides offered on every module', 'docs', "var r = DOCS[k].roles, m = DOCS[k].modules || ['inv'];", "var r = DOCS[k].roles, m = ['inv', 'it'];");
-arm('every Off reads as the browser switch', 'page', "off ? (off.reason === 'tier-off' ? 'Switched off. Turn AI on for reconciliation help.' : off.why)", "off ? 'Switched off. Turn AI on for reconciliation help.'");
+arm('every Off reads as the removed browser switch', 'page', "      : off ? off.why\n", "      : off ? 'Switched off. Turn AI on for reconciliation help.'\n");
 arm('the analyst card keeps the accounting name', 'page', "$('aiAsstName').textContent = ROLE_ASST[vr] || '';", "$('aiAsstName').textContent = 'RR Accounting Assistant';");
 arm('the analyst facts lose the currency', 'page', '        if (withCur) base.currency = S.currency[S.company] = trim(withCur.Currency);\n', '');
 

@@ -2,6 +2,10 @@
  *
  *   node Tools/test-dock-clearance.js
  *
+ * UI-281 (2026-12-19): the AI dock is gone on every environment. The inset still
+ * has to resolve to the bar's own minimum with no dock, and the dock must not come
+ * back, so both stay locked here. The history below is why the measurement exists.
+ *
  * WHY THIS EXISTS. Two fixed-position elements share the bottom-left of every V8
  * page: the AI governance dock (mounted by sidebar.js, bottom-left, viewport-
  * anchored) and Home's workbar (the Welcome / Database / Data-as-of / Companies /
@@ -162,37 +166,23 @@ check('sidebar.js writes the --dock-clear property',
 check('home.html declares data-dock-clear on the workbar',
     /class="home-actions"[^>]*data-dock-clear=/.test(homeSrc), true);
 
-// The hosted mount, end to end. Owner ruling 2026-08-27: the AI pill belongs to
-// the RIGHT of the View pill, which only holds if the dock is a child of the bar
-// AND its flex order sorts after .ha-roles. Both halves are checked, because
-// either one alone renders the pill in the wrong place with no error.
-check('sidebar.js looks for a host container',
-    /querySelector\(\s*'\[data-ai-dock-host\]'\s*\)/.test(sidebarSrc), true);
-check('sidebar.js marks a hosted dock inline (drops position:fixed)',
-    /rrai-dock--inline\{position:static/.test(sidebarSrc)
-    && /classList\.add\('rrai-dock--inline'\)/.test(sidebarSrc), true);
-check('home.html offers the workbar as the dock host',
-    /class="home-actions"[^>]*data-ai-dock-host/.test(homeSrc), true);
+// UI-281 (owner 2026-12-19: "We can remove the AI level picking widget as well to
+// gain space"). The dock was mounted by sidebar.js, hosted in Home's and In
+// Transit's bar through [data-ai-dock-host], and ordered after the View pill. All
+// three halves are gone; any one coming back puts the picker on screen again.
+const transitSrc = require('./page-source').readPage(path.join(__dirname, '..', 'RRV8', 'transit.html'), { raw: true });
+const configSrc = fs.readFileSync(path.join(__dirname, '..', 'RRV8', 'config.js'), 'utf8');
+check('sidebar.js no longer mounts the AI level dock',
+    /function\s+mountAiTierDock|className\s*=\s*'rrai-dock'/.test(sidebarSrc), false);
+check('no page offers a host for the dock',
+    /data-ai-dock-host/.test(homeSrc) || /data-ai-dock-host/.test(transitSrc), false);
+check('no rule orders a dock in the workbar',
+    homeSrc.indexOf('#rrai-dock') >= 0 || transitSrc.indexOf('#rrai-dock') >= 0, false);
+check('RRAI exports no setter for a browser level',
+    /\bset\s*:\s*setTier\b|function\s+setTier\s*\(/.test(configSrc), false);
+check('RRAI writes no rrv8.aiTier',
+    /setItem\(\s*'rrv8\.aiTier'/.test(configSrc), false);
 
-// Read the flex order off a .home-actions rule. Deliberately NOT a regex built
-// from the selector string: escaping a selector into a RegExp is the kind of
-// double-escaped construction that silently mis-parses, and there are exactly
-// two rules to read. Plain string scan, then one literal regex for the value.
-function orderOf(selector) {
-    const at = homeSrc.indexOf(selector + ' {');
-    if (at < 0) return null;
-    const open = homeSrc.indexOf('{', at);
-    const close = homeSrc.indexOf('}', open);
-    if (open < 0 || close < 0) return null;
-    const o = homeSrc.slice(open + 1, close).match(/(?:^|;)\s*order\s*:\s*(-?\d+)/);
-    return o ? Number(o[1]) : null;
-}
-const viewOrder = orderOf('.home-actions .ha-roles');
-const aiOrder = orderOf('.home-actions #rrai-dock');
-check('the View pill declares a flex order', viewOrder !== null, true);
-check('the AI dock declares a flex order', aiOrder !== null, true);
-check('the AI pill sorts to the RIGHT of the View pill',
-    (viewOrder !== null && aiOrder !== null) ? aiOrder > viewOrder : false, true);
 
 // Every declaration of .home-actions in the file, base rule and media queries
 // alike. A left padding on any of them that is not var(--dock-clear) is the

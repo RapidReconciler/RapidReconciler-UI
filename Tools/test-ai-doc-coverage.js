@@ -64,7 +64,7 @@ function fail(msg, detail) {
 function ok(msg) { console.log('  ok   ' + msg); }
 
 /* =================================================================
- * The owner's ruling, 2026-08-27. Four pages make an AI call and
+ * The owner's ruling, 2026-08-27. Pages that make an AI call and (four on 2026-08-27, three since UI-281)
  * deliberately do NOT offer doc links. Each carries its reason here,
  * because "it isn't wired" and "it was decided not to wire it" look
  * identical in a grep and only one of them is a defect.
@@ -78,12 +78,11 @@ const EXEMPT = {
         'A narrow drill on the F4095 baseline: which GL classes fall out of it. The reader is '
       + 'already inside the one doc-shaped decision the page is about, so a link '
       + 'would point back at where they are.',
-    'inventory-account-rollforward.html':
-        'A narrow drill on one account\'s period movement. The answer is arithmetic '
-      + 'about specific rows; no doc generalises it usefully.',
+    // inventory-account-rollforward.html left this list on 2026-12-19 (UI-281): its band is computed now and the
+    // page makes no AI call.
     'inventory-asof.html':
-        'A narrow drill on a point-in-time balance. Same shape as the roll-forward: '
-      + 'the question is about these rows, not about a concept a doc could explain.'
+        'A narrow drill on a point-in-time balance. The question is about these rows, '
+      + 'not about a concept a doc could explain.'
 };
 
 /* =================================================================

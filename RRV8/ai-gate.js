@@ -151,15 +151,16 @@
     // Resolves to a RESULT OBJECT, never rejects for an unavailable reason:
     //
     //   { ok: true,  text: '...' }
-    //   { ok: false, reason: 'tier-off'       , why: <sentence> }
+    //   { ok: false, reason: 'not-in-plan' | 'feature-off' | 'off', why: <sentence> }   (see aiOffWhy)
     //   { ok: false, reason: 'not-configured' , why: <sentence> }
     //   { ok: false, reason: 'error'          , why: <sentence> }
     //
     // ⛔ OWNER RULING 2026-09-15: DO NOT SELF-SUPPRESS. The affordance stays
-    // visible and says why. The two off-states are different facts and the UI must
-    // not merge them -- `tier-off` is the user's own choice at the sidebar AI dock
-    // and reads as reversible; `not-configured` is GSI-side and the customer
-    // cannot act on it, so it has to name the reason. Hiding a feature the
+    // visible and says why. The off-states are different facts and the UI must
+    // not merge them -- each Off names who can change it (aiOffWhy); `not-configured`
+    // is GSI-side and the customer cannot act on it, so it has to name the reason.
+    // (Until UI-281, 2026-12-19, a `tier-off` reason named the non-production AI dock,
+    // the browser's own switch. The owner removed the dock and the switch with it.) Hiding a feature the
     // customer is paying for reads as a missing feature and tells nobody who to
     // ask. `why` is the sink for that reason: it is a sentence meant to be
     // RENDERED, not logged.
@@ -174,16 +175,15 @@
     // different facts and each names a different person who can change it:
     //   not-in-plan -- the purchased plan has no AI (VLC-186); GSI changes it.
     //   feature-off -- the customer's administrator set this feature Off (VLC-234); they change it in AI Assistant.
-    //   tier-off    -- this browser's own choice, on the non-production AI dock; the reader changes it.
+    //   off         -- neither of those is known to be Off, yet the level is (a page's own level function, before
+    //                  ai/health has answered). UI-281: there is no browser switch any more, so this names no
+    //                  switch to turn on; it says only what is true.
     function aiOffWhy(feature) {
       if (window.RRAI && RRAI.plan && RRAI.plan() === 'off') return { reason: 'not-in-plan', why: AI_NOT_IN_PLAN };
       if (window.RRAI && RRAI.featureOff && RRAI.featureOff(feature)) {
         return { reason: 'feature-off', why: aiFeatureOffSentence(feature) };
       }
-      // ⚠ "the AI panel" NAMED NOWHERE. VLC-63, 2026-09-16: the page's own <h1> and <title> are "AI Assistant", and
-      // the other off-state sentence on Home said "AI settings", so BOTH wordings sent the reader somewhere that does
-      // not exist under that name. Destination comes from AI_OFF_WHERE, one producer.
-      return { reason: 'tier-off', why: 'AI is switched off for this session. Turn it on in ' + AI_OFF_WHERE + ' to get a read on this.' };
+      return { reason: 'off', why: 'AI is off for this database.' };
     }
     function aiExplain(prompt, opts) {
       opts = opts || {};
