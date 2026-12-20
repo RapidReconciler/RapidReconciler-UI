@@ -693,7 +693,10 @@ versed analyst, not a layperson. Keep that voice:
   PR stays open; `open-prs.py` marks it `FAILING`. Bots, Dev, the main
   clone and merged branches are the sync task's job (below), not the
   session's. Only stop to ask on a genuine obstacle (conflict, red
-  check, destructive prompt).
+  check, destructive prompt). **In the Valc repo `ship.py` queues
+  instead (VLC-445):** it pushes the branch, opens no PR, and VALC's
+  Release ships the queue as one PR; `--now` opens the PR at once. See
+  the workspace `CLAUDE.md`.
 
 - **⚠ A trailer in the PR body never publishes.** This repo squashes
   with `squash_merge_commit_message = COMMIT_MESSAGES` (measured

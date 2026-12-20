@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """ship.py -- land a change on main without anybody sitting on CI.
 
-    python Tools/ship.py [ship] [--title T] [--body-file F] [--timeout-min N]
-                                      run from a worktree, after `git commit`
+    python Tools/ship.py [ship] [--title T] [--body-file F] [--timeout-min N] [--now]
+                                      run from a worktree, after `git commit`; in Valc it QUEUES (VLC-445)
+                                      unless --now
+    python Tools/ship.py queue [--drop BRANCH]   list (or drop from) the Valc queue VALC's Release ships
     python Tools/ship.py sync [--repo NAME] [--dry-run] [--quiet]
     python Tools/ship.py status       one line for the SessionStart hook
     python Tools/ship.py minutes [--refresh]  the Actions budget line (--refresh reads GitHub now)
@@ -45,6 +47,14 @@ So the waiting moves off the session:
          holds every release cut, so a merged row that says nothing holds the
          cut it waits for; four did, the day the owner said "I don't want to
          keep fighting the same issues".
+
+  queue  (VLC-445, 2026-12-20) Valc only. `ship` pushes the branch, opens NO pull request (Valc's `build and test`
+         runs on pull_request only, so nothing builds) and records it in _ship/valc-queue.json. VALC's Release
+         (ShipBatchService) merges every queued branch into one claude/batch-* PR, merges it once its checks pass,
+         then cuts as before; its band recommends Release and Deploy at 5 queued rows or 2 days. `sync` drops an entry
+         once a merged batch PR's body names its branch and sha, and deletes that branch on origin and locally.
+         HK-57's refusal runs first, as for every repo. On top of it, a queued row's Verify after line must name the
+         release:valc event, or the row holds the very Release that would ship it (VLC-362); `ship` says so.
 
   sync   what the session used to do after every merge, done by a scheduled task
          every 5 minutes instead (see install-task), for all six repos:
@@ -187,6 +197,21 @@ def eastern_midnight(now):
     # 05:00 UTC on that date is within an hour of the midnight either way, and never in a changeover.
     probe = midnight_local.replace(hour=5)
     return datetime.fromtimestamp(midnight_local.timestamp() - offset_at(probe) * 3600, timezone.utc)
+
+# VLC-445 (owner 2026-12-20: "Is it possible to combine the valc pr's to save minutes?", then "I would like the
+# release, deploy buttons to drive it ... Still need them batched", then "5 rows or 2 days"). Valc ran 95 PR builds in
+# the 8 days to 12-20, one PR per change at ~8 billed minutes each. `build and test` triggers on pull_request only, so a
+# pushed branch with no PR builds nothing. So in these repos `ship` QUEUES: it pushes the branch and writes it here, and
+# VALC's Release (ShipBatchService) merges every queued branch into one batch PR, waits for its checks, squash-merges
+# it, then cuts as before. This script is the queue file's only writer; VALC only reads it.
+QUEUE_REPOS = {"RapidReconciler-Valc"}
+QUEUE_FILE = STATE_DIR / "valc-queue.json"
+QUEUE_LOCK = STATE_DIR / "valc-queue.lock"
+BATCH_PREFIX = "claude/batch-"
+# One line per branch a batch PR carries, written by VALC in the PR body (ShipBatchService.MARK). Keep in step.
+BATCH_MARK = re.compile(r"(?m)^ship-queue: (\S+) ([0-9a-f]{40})[ \t]*$")
+RECOMMEND_ROWS = 5                   # VALC's band recommends Release and Deploy at this many queued rows ...
+RECOMMEND_DAYS = 2                   # ... or when the oldest has waited this long (owner 2026-12-20). VALC: ShipQueueService
 
 PASSING = {"success", "skipped", "neutral"}
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW: the task runs every 5 min in the owner's session
@@ -728,6 +753,9 @@ def cmd_ship(args):
         # The budget line where the decision to open one more PR build is made. Cache only: never waits.
         say("\n".join(budget_summary(load_minutes(), now_utc())[0]))
 
+    if repo in QUEUE_REPOS and not args.now:
+        return cmd_queue_branch(args, path, repo, branch, commits, sha)
+
     if repo == "RapidReconciler-UI":
         bodies = git_out(path, "log", "origin/main..HEAD", "--format=%B") or ""
         say("Release-Note trailer: %s" % ("present" if re.search(r"(?m)^Release-Note:", bodies)
@@ -825,6 +853,229 @@ def cmd_ship(args):
     return rc
 
 
+# --------------------------------------------------------------------------- the ship queue (VLC-445)
+
+
+def queue_upsert(entries, entry):
+    """-> the entries with `entry` in place of any for its branch. A re-queue keeps the first queued_at, so the band's
+    2-day clock measures how long the row has waited, not when its last fix was pushed."""
+    out, kept_at = [], None
+    for e in entries:
+        if e.get("branch") == entry["branch"]:
+            kept_at = e.get("queued_at")
+        else:
+            out.append(e)
+    if kept_at:
+        entry = dict(entry, queued_at=kept_at)
+    return out + [entry]
+
+
+def queue_rows(entries):
+    """-> (row IDs, count). An entry naming no row counts as one, so it is never invisible to the threshold."""
+    rows, loose = [], 0
+    for e in entries:
+        ids = e.get("rows") or []
+        if not ids:
+            loose += 1
+        for r in ids:
+            if r not in rows:
+                rows.append(r)
+    return rows, len(rows) + loose
+
+
+def queue_recommends(entries, now):
+    """-> the recommendation sentence, or None. Same rule as VALC's band (ShipQueueService.recommend)."""
+    if not entries:
+        return None
+    rows, n = queue_rows(entries)
+    oldest = min(parse_iso(e["queued_at"]) for e in entries)
+    days = (now - oldest).total_seconds() / 86400
+    if n >= RECOMMEND_ROWS:
+        return "%d rows queued" % n
+    if days >= RECOMMEND_DAYS:
+        return "the oldest has waited %d days" % int(days)
+    return None
+
+
+def batch_shipped(prs):
+    """Merged PRs (number, headRefName, headRefOid, body) -> {queued branch: [(batch PR, queued sha, batch head)]}."""
+    out = {}
+    for p in prs or []:
+        if not str(p.get("headRefName") or "").startswith(BATCH_PREFIX):
+            continue
+        for m in BATCH_MARK.finditer(p.get("body") or ""):
+            out.setdefault(m.group(1), []).append((p["number"], m.group(2), p.get("headRefOid")))
+    return out
+
+
+def queue_prune(entries, shipped, merged):
+    """-> (entries still queued, [(entry, PR number)] that shipped). An entry ships when a merged batch carried its
+    exact sha, or when its own PR merged at that sha (shipped with --now after queueing). A branch pushed again after
+    the batch was built carries commits nobody merged, so it stays queued."""
+    keep, gone = [], []
+    for e in entries:
+        hit = [n for n, s, _h in shipped.get(e["branch"], []) if s == e["sha"]] or \
+              [n for n, s in (merged or {}).get(e["branch"], []) if s == e["sha"]]
+        if hit:
+            gone.append((e, hit[0]))
+        else:
+            keep.append(e)
+    return keep, gone
+
+
+def missing_verify_lines(rows, worklist_text):
+    """-> {row: problem} for the live rows whose WORKLIST section would still hold VALC's Release once queued.
+
+    HK-57's refusal (rows_unready) has already run: every live ◐ row here says SOMETHING about what happens after it
+    merges. For a queued row only one answer works. A queued change merges when a Release merges its batch, so its
+    `**Verify after:**` line must name release:valc, the line that turns the row status:verifying so
+    DevelopmentPlanService.holdsRelease skips it (VLC-362). A More to ship line or a Yours cell passes HK-57 and still
+    holds that very Release. The section and its Verify after line are read by worklist-to-issues.py's own parser, the
+    one VALC's issue sync uses. Rows that are not live (closed, or no such row) are not judged."""
+    m = bookkeeping().issues_module()
+    live, sections = m.parse((worklist_text or "").replace("\r\n", "\n"))
+    live_ids = {r["id"] for r in live}
+    out = {}
+    for r in rows:
+        if r not in live_ids:
+            continue
+        v = m.verify_after(sections.get(r))
+        if not v:
+            out[r] = "has no **Verify after:** line, so it still holds VALC's Release (VLC-362)"
+        elif not v.startswith("release:valc"):
+            out[r] = ("reads **Verify after:** %s; a queued change reaches the dev box only when a Release merges its "
+                      "batch, so release:valc is the event" % v.split()[0])
+    return out
+
+
+def load_queue():
+    try:
+        data = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+        return [e for e in data.get("entries") or [] if e.get("branch") and e.get("sha")]
+    except FileNotFoundError:
+        return []
+
+
+def save_queue(entries):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = QUEUE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"entries": entries, "written": now_utc().isoformat()}, indent=1), encoding="utf-8")
+    os.replace(str(tmp), str(QUEUE_FILE))
+
+
+def with_queue(change):
+    """Run change(entries) -> (entries, result) under the queue lock, writing the entries back. -> result, or raises."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    deadline = time.time() + 30
+    while True:
+        try:
+            fd = os.open(str(QUEUE_LOCK), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - QUEUE_LOCK.stat().st_mtime > 120:
+                    QUEUE_LOCK.unlink()
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.time() > deadline:
+                raise RuntimeError("the queue lock %s has been held for 30 s" % QUEUE_LOCK)
+            time.sleep(0.5)
+    try:
+        entries, result = change(load_queue())
+        save_queue(entries)
+        return result
+    finally:
+        try:
+            QUEUE_LOCK.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def queue_summary(entries, now):
+    rows, n = queue_rows(entries)
+    if not entries:
+        return "Ship queue: nothing queued for VALC's next Release."
+    oldest = min(parse_iso(e["queued_at"]) for e in entries)
+    hours = int((now - oldest).total_seconds() // 3600)
+    rec = queue_recommends(entries, now)
+    return ("Ship queue: %d row(s) queued for VALC's next Release (%s), %d branch(es), oldest %s. %s"
+            % (n, ", ".join(rows) or "no row IDs", len(entries), "%dh" % hours if hours < 48 else "%dd" % (hours // 24),
+               ("VALC's band recommends Release and Deploy: %s." % rec) if rec
+               else "Release ships them as one PR; the band recommends it at %d rows or %d days."
+               % (RECOMMEND_ROWS, RECOMMEND_DAYS)))
+
+
+def cmd_queue_branch(args, path, repo, branch, commits, sha):
+    """`ship` in a queued repo: push the branch, open NO pull request (so no build), and queue it for VALC's Release."""
+    existing, err = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, repo), "--head", branch, "--state", "open",
+                            "--json", "number")
+    if err:
+        say("Refusing: could not tell whether %s has an open PR (%s). A push to an open PR is a build." % (branch, err))
+        return 1
+    if existing:
+        say("Refusing to queue: #%s is open for %s, and every push to it is a build. Ship it with --now, or close the "
+            "PR and queue the branch." % (existing[0]["number"], branch))
+        return 1
+    if args.title:
+        title = args.title
+    elif len(commits) == 1:
+        title = git_out(path, "log", "-1", "--format=%s", sha)
+    else:
+        say("%d commits: pass --title. The batch merges this branch under that title, and the batch's squash commit on "
+            "main lists it." % len(commits))
+        return 1
+    subjects = git_out(path, "log", "--reverse", "origin/main..HEAD", "--format=%s") or ""
+    rows = rows_named(title, branch, subjects)
+    rc, out, err = git(path, "push", "-u", "origin", "HEAD:refs/heads/%s" % branch, timeout=300)
+    if rc != 0:
+        say("Push refused: %s. Nothing was queued (a re-queue after a rewrite is never forced)." % first_line(err or out))
+        return 1
+    entry = {"repo": repo, "branch": branch, "sha": sha, "title": title, "rows": rows,
+             "commits": len(commits), "queued_at": now_utc().isoformat()}
+    def add(es):
+        es = queue_upsert(es, entry)
+        return es, es
+    try:
+        entries = with_queue(add)
+    except RuntimeError as e:
+        say("Pushed %s, but it was NOT queued: %s. Run ship.py again." % (branch, e))
+        return 1
+    say("Queued %s @ %s: %s%s. No pull request, so no build." % (branch, sha[:7], title,
+                                                                 "" if rows else " (it names no row ID; it counts as one row)"))
+    try:
+        holding = missing_verify_lines(rows, WORKLIST.read_text(encoding="utf-8"))
+    except Exception as e:
+        say("Note: whether these rows still hold Release was not checked (%s: %s)." % (type(e).__name__, e))
+    else:
+        for r, problem in holding.items():
+            say("!! %s %s. Write `**Verify after:** release:valc <what to check>` on its section and run the worklist "
+                "sync, or it holds the Release that would ship it." % (r, problem))
+    say(queue_summary(entries, now_utc()))
+    say("The session is done: VALC's Release merges the queue as one PR, and the sync task deletes this branch and "
+        "reports the worktree once that PR merges.")
+    return 0
+
+
+def cmd_queue(args):
+    if args.drop:
+        def drop(es):
+            keep = [e for e in es if e["branch"] != args.drop]
+            return keep, len(es) - len(keep)
+        n = with_queue(drop)
+        say("Dropped %s from the queue." % args.drop if n else "%s was not queued." % args.drop)
+        if n:
+            say("Its branch is still on origin; ship it again, or delete it, as the row needs.")
+    entries = load_queue()
+    for e in entries:
+        say("  %s @ %s  %s  [%s]  queued %s" % (e["branch"], e["sha"][:7], e.get("title", ""),
+                                               ", ".join(e.get("rows") or []) or "no row", e.get("queued_at", "?")[:16]))
+    say(queue_summary(entries, now_utc()))
+    return 0
+
+
 def sync_repo_quietly(repo):
     """Run one repo's sync right away, so the main clone catches up without waiting for the task."""
     try:
@@ -900,6 +1151,44 @@ def sync_one(repo, dirname, dry_run):
                 else:
                     r["errors"].append("main clone fast-forward refused: %s" % first_line(err or out))
 
+    # VLC-445: branches a merged batch PR carried. They never had a PR of their own, so they are matched to the batch
+    # by the sha VALC wrote in its body, their queue entries go, and their origin copies are deleted (the repo setting
+    # deletes only a PR's own head, the batch branch).
+    shipped, batch_head = {}, {}
+    if repo in QUEUE_REPOS:
+        prs, err = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, repo), "--state", "merged", "--limit", "40",
+                           "--json", "number,headRefName,headRefOid,body")
+        if err:
+            r["errors"].append("could not list merged PRs for the ship queue: %s" % err)
+        else:
+            shipped = batch_shipped(prs)
+            batch_head = {p["number"]: p["headRefOid"] for p in prs if p["headRefName"].startswith(BATCH_PREFIX)}
+            own = {}
+            for p in prs:
+                own.setdefault(p["headRefName"], []).append((p["number"], p["headRefOid"]))
+            gone = []
+            if dry_run:
+                gone = queue_prune(load_queue(), shipped, own)[1]
+            else:
+                try:
+                    gone = with_queue(lambda es: queue_prune(es, shipped, own))
+                except RuntimeError as e:
+                    r["errors"].append("ship queue not pruned: %s" % e)
+            for e, num in gone:
+                b = e["branch"]
+                r["deleted"].append("queue entry %s (shipped in #%s)%s" % (b, num, " (would)" if dry_run else ""))
+                remote = git_out(path, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s" % b)
+                if remote != e["sha"]:
+                    if remote:
+                        r["kept"].append("origin/%s: tip %s is not the %s #%s shipped" % (b, remote[:7], e["sha"][:7], num))
+                    continue
+                if dry_run:
+                    r["deleted"].append("origin/%s (would delete)" % b)
+                elif git(path, "push", "-q", "origin", "--delete", b, timeout=120)[0] == 0:
+                    r["deleted"].append("origin/%s" % b)
+                else:
+                    r["errors"].append("could not delete origin/%s" % b)
+
     # Local branches.
     if not dry_run:
         git(path, "worktree", "prune")
@@ -911,7 +1200,14 @@ def sync_one(repo, dirname, dry_run):
         if err:
             r["errors"].append("could not list merged PRs: %s" % err)
             return r
-        failing = failing_checks_on(repo)
+        for b, hits in shipped.items():
+            for num, sha, _head in hits:
+                merged.setdefault(b, []).append((num, sha))
+        own_failing = failing_checks_on(repo)
+
+        def failing(num, oid):
+            # A queued branch's own sha was never built; the batch's head carries the checks that gated it.
+            return own_failing(num, batch_head.get(num, oid))
         for name, oid in local:
             action, reason = branch_decision(name, oid, checked_out.get(name), merged, failing)
             if action == "delete":
@@ -1104,6 +1400,12 @@ def cmd_status(_args):
     now = now_utc()
     lines, _alarm = render_status(load_state(), now)
     lines += budget_summary(load_minutes(), now)[0]
+    try:
+        queued = load_queue()
+        if queued:
+            lines.append(queue_summary(queued, now))
+    except Exception as e:   # a SessionStart hook must not fail
+        lines.append("!! SHIP QUEUE %s is unreadable: %s" % (QUEUE_FILE, e))
     say("\n".join(lines))
     return 0   # a SessionStart hook must not fail; the !! line is the signal
 
@@ -1210,6 +1512,78 @@ def self_test():
     check("merged past red alarms", render_status({"last_run": iso(1), "repos": {"X": {"alarms": ["a"]}}}, now)[1], True)
     lines, _ = render_status({"last_run": iso(2), "repos": {"X": {"worktrees": ["w1", "w2"]}}}, now)
     check("archivable worktrees counted", any("2 worktree(s)" in l for l in lines), True)
+
+    # --- the ship queue (VLC-445)
+    check("queue rows: HK-57's reader takes a lower-case branch, as cmd_queue_branch passes it",
+          rows_named("VLC-441: grace", "claude/vlc-444-6004e15e", "VLC-441 fix\nhk-57 tool"), ["VLC-441", "VLC-444", "HK-57"])
+    a1 = {"branch": "claude/a-1", "sha": "a" * 40, "queued_at": "2026-12-18T10:00:00+00:00", "rows": ["VLC-1"]}
+    a2 = dict(a1, sha="b" * 40, queued_at="2026-12-20T10:00:00+00:00")
+    b1 = {"branch": "claude/b-2", "sha": "c" * 40, "queued_at": "2026-12-20T11:00:00+00:00", "rows": []}
+    up = queue_upsert([a1, b1], a2)
+    check("re-queue replaces the branch's entry", [e["branch"] for e in up], ["claude/b-2", "claude/a-1"])
+    check("re-queue takes the new sha", up[-1]["sha"], "b" * 40)
+    check("re-queue keeps the first queued_at (the 2-day clock)", up[-1]["queued_at"], a1["queued_at"])
+    check("rows: an entry naming none counts as one", queue_rows([a1, b1]), (["VLC-1"], 2))
+    check("rows: a row two branches name counts once", queue_rows([a1, dict(b1, rows=["VLC-1"])]), (["VLC-1"], 1))
+    t20 = parse_iso("2026-12-20T12:00:00Z")
+    fresh = [dict(a1, queued_at="2026-12-20T09:00:00+00:00", rows=["VLC-%d" % i for i in range(4)])]
+    check("recommend: 4 rows, 3 hours old -> no", queue_recommends(fresh, t20), None)
+    check("recommend: 5 rows -> yes",
+          queue_recommends([dict(fresh[0], rows=["VLC-%d" % i for i in range(5)])], t20), "5 rows queued")
+    check("recommend: 1 row, 2 days old -> yes", queue_recommends([a1], t20), "the oldest has waited 2 days")
+    check("recommend: CONTROL, the same row 47 hours old -> no",
+          queue_recommends([dict(a1, queued_at="2026-12-18T13:00:00+00:00")], t20), None)
+    check("recommend: empty queue -> no", queue_recommends([], t20), None)
+    body = ("Queued changes.\n\n<!-- ship-queue\nship-queue: claude/a-1 %s\nship-queue: claude/b-2 %s\n-->\n"
+            % ("a" * 40, "c" * 40))
+    prs = [{"number": 900, "headRefName": "claude/batch-20261220-1500", "headRefOid": "f" * 40, "body": body},
+           {"number": 899, "headRefName": "claude/vlc-1-x", "headRefOid": "d" * 40,
+            "body": "ship-queue: claude/z-9 %s" % ("e" * 40)}]
+    sh = batch_shipped(prs)
+    check("batch body: both queued branches read", sorted(sh), ["claude/a-1", "claude/b-2"])
+    check("batch body: with the batch PR, the queued sha and the batch head", sh["claude/a-1"], [(900, "a" * 40, "f" * 40)])
+    check("batch body: a mark in a non-batch PR's body is ignored", "claude/z-9" in sh, False)
+    keep, gone = queue_prune([a1, a2, b1], sh, {})
+    check("prune: the shipped sha goes", [(e["branch"], e["sha"][0], n) for e, n in gone],
+          [("claude/a-1", "a", 900), ("claude/b-2", "c", 900)])
+    check("prune: a branch pushed again after the batch stays", [(e["branch"], e["sha"][0]) for e in keep], [("claude/a-1", "b")])
+    keep, gone = queue_prune([b1], {}, {"claude/b-2": [(950, "c" * 40)]})
+    check("prune: shipped with --now (its own PR merged at that sha) goes", (len(keep), gone[0][1]), (0, 950))
+    keep, gone = queue_prune([b1], {}, {"claude/b-2": [(950, "9" * 40)]})
+    check("prune: CONTROL, its own PR merged a different sha -> stays", (len(keep), gone), (1, []))
+    # The worklist's real shape (an index, then sections), read by worklist-to-issues.py's parser as HK-57's is.
+    wl = ("## Index — 3 live items\n\n### 3. VALC &nbsp;&middot;&nbsp; 3 live\n\n"
+          "| ID | Status | Summary | Ref |\n|---|---|---|---|\n"
+          "| [VLC-1](#vlc-1--a) | ◐ | a | — |\n| [VLC-2](#vlc-2--b) | ◐ | b | — |\n"
+          "| [VLC-3](#vlc-3--c) | ◐ | c | — |\n\n---\n\n"
+          "### VLC-1 — a\n\n**Verify after:** release:valc the band\n\n---\n\n"
+          "### VLC-2 — b\n\n**More to ship:** the UI half\n\n---\n\n"
+          "### VLC-3 — c\n\n**Verify after:** rebuild the page\n\n---\n")
+    mv = missing_verify_lines(["VLC-1", "VLC-2", "VLC-3", "VLC-9"], wl)
+    check("verify lines: release:valc is fine", "VLC-1" in mv, False)
+    check("verify lines: More to ship passes HK-57 but still holds the Release", "still holds" in mv.get("VLC-2", ""), True)
+    check("verify lines: rebuild is the wrong event for a queued change", "release:valc is the event" in mv.get("VLC-3", ""), True)
+    check("verify lines: a row that is not live is not judged", "VLC-9" in mv, False)
+    check("verify lines: CONTROL, VLC-2 given release:valc is fine",
+          missing_verify_lines(["VLC-2"], wl.replace("**More to ship:** the UI half", "**Verify after:** release:valc x")),
+          {})
+    global QUEUE_FILE, QUEUE_LOCK
+    real_q, real_l = QUEUE_FILE, QUEUE_LOCK
+    qdir = tempfile.mkdtemp()
+    try:
+        QUEUE_FILE, QUEUE_LOCK = Path(qdir) / "q.json", Path(qdir) / "q.lock"
+        check("queue file: missing reads as empty", load_queue(), [])
+        with_queue(lambda es: (queue_upsert(es, a1), None))
+        with_queue(lambda es: (queue_upsert(es, b1), None))
+        check("queue file: two writes under the lock round-trip", [e["branch"] for e in load_queue()],
+              ["claude/a-1", "claude/b-2"])
+        check("queue file: the lock is released", QUEUE_LOCK.exists(), False)
+        check("queue summary names the rows and the threshold",
+              "2 row(s) queued for VALC's next Release (VLC-1)" in queue_summary(load_queue(), t20), True)
+    finally:
+        QUEUE_FILE, QUEUE_LOCK = real_q, real_l
+        import shutil
+        shutil.rmtree(qdir, ignore_errors=True)
 
     # --- Actions minutes: billing one job
     J = lambda secs, labels=("ubuntu-latest",), steps=5: {
@@ -1381,6 +1755,10 @@ def main(argv):
         p.add_argument("--body-file")
         p.add_argument("--timeout-min", type=int, default=105)
         p.add_argument("--no-checks-expected", action="store_true")
+        p.add_argument("--now", action="store_true",
+                       help="in a queued repo (Valc), open the PR at once instead of queueing for VALC's Release")
+    q = sub.add_parser("queue")
+    q.add_argument("--drop", metavar="BRANCH")
     y = sub.add_parser("sync")
     y.add_argument("--repo")
     y.add_argument("--dry-run", action="store_true")
@@ -1398,6 +1776,8 @@ def main(argv):
         return cmd_minutes(a)
     if a.cmd == "install-task":
         return cmd_install_task(a)
+    if a.cmd == "queue":
+        return cmd_queue(a)
     return cmd_ship(a)
 
 
