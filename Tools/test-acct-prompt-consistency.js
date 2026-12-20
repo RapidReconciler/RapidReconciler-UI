@@ -12,7 +12,7 @@
  *     currency. _wlAmortFact then labelled the trigger "over $50,000" for every currency.
  * AI_REGISTER also said "the task below" although it is appended LAST on every surface.
  *
- * This runs the SHIPPED askAcct (I/O stubbed, the harness of test-acct-ask-txv.js) with config.js run whole, so the
+ * This runs the SHIPPED _acctAskRun (the AI panel's accountant question since UI-284) (I/O stubbed, the harness of test-acct-ask-txv.js) with config.js run whole, so the
  * prompt read back is the one the page sends, real ACCT_GROUNDING and AI_REGISTER included. It also runs the
  * SHIPPED _wlAmortFact with the page's own money formatters.
  *
@@ -116,7 +116,7 @@ function load(html, config) {
     'var _acctTxvCache = null;',
     'var _txAllInflight = {};',
     ...['fmtPeriod', '_ccySym', '_moneyK', '_ccyAmt', '_ccyExact', '_wlMateriality', '_wlAmortFact',
-        '_coOf', '_txScope', '_txModuleOf', '_txFetchAll', '_acctTxvRows', '_acctTxvFactLines', '_acctPeriodsOf', '_askTaken', '_acctAskRun', 'askAcct']
+        '_coOf', '_txScope', '_txModuleOf', '_txFetchAll', '_acctTxvRows', '_acctTxvFactLines', '_acctPeriodsOf', '_acctAskRun']
       .map((n) => extractFn(html, n)),
   ].join('\n');
   vm.runInContext(src, sb, { filename: 'home.html:acct-prompt' });
@@ -139,10 +139,10 @@ async function runCases(html, config) {
   let env;
   try { env = load(html, config); } catch (e) { check('P0 the page and config load', e.message, 'loaded'); return reds.slice(); }
   const { sb, st } = env;
-  sb.askAcct('which account should i work on first');
+  sb._acctAskRun('which account should i work on first');
   await settle(); await settle(); await settle();
   const p = st.prompt || '';
-  check('P0 askAcct sent a prompt carrying the real policy and register',
+  check('P0 _acctAskRun sent a prompt carrying the real policy and register',
     [p.length > 0, p.includes('ACCOUNTING POLICY'), p.includes('HOW TO WRITE THE ANSWER')], [true, true, true]);
 
   // P1 -- exact amounts, nothing asking for rounding. The register is cut off first: it names rounding only as the

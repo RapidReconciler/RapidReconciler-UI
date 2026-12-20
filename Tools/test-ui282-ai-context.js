@@ -15,14 +15,17 @@
  *       the page and scope in the prompt and the company masked below Full
  *   A3  an empty question, a missing gate and an unknown feature each fail safe
  *   A4  an admin-*.html page with no producer asks under the admin feature (UI-283); any other page under ask
- *   H1  Home routes the analyst and the accountant to their own builders and the admin view to the default path
+ *   H1  Home routes the analyst and the accountant to their own builders and the admin view to its own (UI-284)
+ *   H2  UI-284: Home's suggestions come from page state (the drilled or largest out-of-balance company, an open entry
+ *       modal, the analyst's day read, the administrator's day items), and each is asked on its own path
  *       under the admin feature; reading its context chooses no company
  *   T1  In Transit routes a view with an assistant to itAskRun and one without to the default path
  *   F1  As Of asks the free-text path
  *   F2  As Of suggests its two former Ask-card chips and asks each on its own path (UI-284)
  *
  * MUTATION CONTROLS: dropping the suggestion cap must turn S1 red; the default path ignoring the producer's feature
- * must turn A2 red; Home sending the analyst to the accountant's builder must turn H1 red.
+ * must turn A2 red; Home sending the analyst to the accountant's builder must turn H1 red; Home sending the drilled
+ * company's question down the free-text path must turn H2 red.
  */
 'use strict';
 const fs = require('fs');
@@ -41,7 +44,13 @@ function producerBlock(file, page) {
   const j = src.indexOf('\n  });', i);
   return src.slice(i, j + 6);
 }
-const HOME_BLOCK = producerBlock('home.html', 'home');
+// UI-284: Home's suggestion helpers follow its registration, up to the accountant's question builder.
+const HOME_BLOCK = (function () {
+  const src = read('home.html'), reg = producerBlock('home.html', 'home');
+  const i = src.indexOf(reg) + reg.length, j = src.indexOf("\n  // UI-282: the accountant's question, built and asked with no DOM", i);
+  if (j < 0) { console.log('HARNESS BROKEN: home.html\'s suggestion helpers have no end anchor'); process.exit(1); }
+  return reg + src.slice(i, j);
+})();
 const TRANSIT_BLOCK = producerBlock('transit.html', 'transit');
 // UI-284: As Of's two suggested questions are a constant just above its registration.
 const ASOF_Q_LINE = (read('inventory-asof.html').match(/\n  const ASOF_Q = [^\n]*/) || [''])[0];
@@ -151,16 +160,22 @@ async function run(srcs) {
     check('A4', 'an admin page with no producer asks under admin; another page under ask',
       adm.sent[0] && adm.sent[0].feature === 'admin' && inv.sent[0] && inv.sent[0].feature === 'ask', JSON.stringify([adm.sent, inv.sent].map((s) => s.map((x) => x.feature)))); }
 
-  // H1: Home's producer, run as shipped.
+  // H1 / H2: Home's producer and its suggestion helpers, run as shipped.
   { const { sb, C, sent } = sandbox(ctxSrc, { file: 'home.html', title: 'Home — RapidReconciler' });
     const calls = [];
     let role = 'analyst', sv = 'reports';
+    const run = (tag) => (q) => { calls.push(tag + ':' + q); return Promise.resolve({ ok: true, text: tag, prompt: 'p' }); };
+    const modals = { oeModal: { hidden: true }, jeModal: { hidden: true } };
     Object.assign(sb, {
       _viewRole: () => role, _curSubView: () => sv, _briefScope: () => ({ period: 'Nov 2026' }), _acctGlScopeCo: '90002',
-      _analystAskRun: (q) => { calls.push('analyst:' + q); return Promise.resolve({ ok: true, text: 'A', prompt: 'pa' }); },
-      _acctAskRun: (q) => { calls.push('accountant:' + q); return Promise.resolve({ ok: true, text: 'B', prompt: 'pb' }); },
+      _analystAskRun: run('analyst'), _acctAskRun: run('accountant'), _adminAskRun: run('admin'), _acctAnalyzeRun: run('analyze'),
+      _wlCauseRun: run('next'), _analystBriefRun: () => run('day')(''), _oeAiRun: () => run('oe')(''), _jeAiRun: () => run('je')(''),
+      $: (id) => modals[id] || null, _oeAiEntry: null, _jeSummary: [], _jeRevealing: false, _analystBriefLast: null,
+      _acctData: { companies: [{ co: '90001', oob: 50 }, { co: '90002', oob: -3000 }, { co: '90003', oob: 0.5 }] },
+      _admDayItems: [{ band: 'Team & Access', text: 'Access review is overdue' }, { band: 'Licensing', text: '45 days left' }],
     });
     vm.runInContext(homeBlock, sb, { filename: 'home.html:producer' });
+    const sugg = () => C.suggestions().map((x) => x.text);
     const ctxA = C.current();
     const ra = await C.ask('q1');
     role = 'accountant'; sv = 'rec';
@@ -170,11 +185,38 @@ async function run(srcs) {
     const rb = await C.ask('q2');
     role = 'admin'; sv = 'home';
     await C.ask('q3');
-    check('H1', 'Home: analyst and accountant to their builders, admin to the default path under admin',
-      ra.text === 'A' && rb.text === 'B' && JSON.stringify(calls) === JSON.stringify(['analyst:q1', 'accountant:q2'])
-      && sent.length === 1 && sent[0].feature === 'admin' && ctxA.view === 'analyst' && ctxA.tab === 'reports' && ctxA.period === 'Nov 2026'
+    check('H1', 'Home: analyst, accountant and admin each to their own builder',
+      ra.text === 'analyst' && rb.text === 'accountant' && JSON.stringify(calls) === JSON.stringify(['analyst:q1', 'accountant:q2', 'admin:q3'])
+      && sent.length === 0 && ctxA.view === 'analyst' && ctxA.tab === 'reports' && ctxA.period === 'Nov 2026'
       && ctxA.company === '' && ctxRec.company === '' && ctxAcct.company === '90002',
-      JSON.stringify({ calls, sent: sent.map((s) => s.feature), ctxA, ctxRec, ctxAcct })); }
+      JSON.stringify({ calls, sent: sent.map((x) => x.feature), ctxA, ctxRec, ctxAcct }));
+
+    calls.length = 0;
+    const got = {};
+    role = 'accountant'; sv = 'rec'; got.rec = sugg();
+    await C.ask(got.rec[0]);
+    sv = 'account'; got.drilled = sugg();
+    await C.ask(got.drilled[0]);
+    modals.oeModal.hidden = false; sb._oeAiEntry = { pairs: [1] }; got.entry = sugg();
+    await C.ask(got.entry[0]);
+    modals.oeModal.hidden = true;
+    role = 'analyst'; got.analystCold = sugg(); sb._analystBriefLast = { co: '90001' }; got.analyst = sugg();
+    await C.ask(got.analyst[0]);
+    role = 'admin'; got.admin = sugg();
+    await C.ask(got.admin[0]);
+    const want = {
+      rec: ['What\u2019s the next step for Company 90002?', 'What should I check before closing the period?'],
+      drilled: ['Why is Company 90002 out of balance?', 'What should I check before closing the period?'],
+      entry: ['Summarize this entry for the approver', 'Why is Company 90002 out of balance?'],
+      analystCold: ['Which transaction variance should I work first?'],
+      analyst: ['What should I start with today?', 'Which transaction variance should I work first?'],
+      admin: ['Explain: Team & Access \u2014 Access review is overdue', 'Explain: Licensing \u2014 45 days left'],
+    };
+    const starts = Object.keys(want).every((k) => want[k].every((t, n) => got[k][n] === t));
+    check('H2', 'Home\'s suggestions follow page state, and each is asked on its own path',
+      starts && JSON.stringify(calls) === JSON.stringify(['next:90002', 'analyze:90002', 'oe:', 'day:',
+        'admin:Explain this and what I should do about it. Team & Access: Access review is overdue']),
+      JSON.stringify({ got, calls })); }
 
   // T1: In Transit's producer.
   { const { sb, C, sent } = sandbox(ctxSrc, { file: 'transit.html' });
@@ -223,6 +265,7 @@ function mutate(src, from, to, what) {
   const arms = [
     ['the suggestion cap is dropped', 'S1', Object.assign({}, base, { ctx: mutate(CTX_SRC, '|| out.length >= MAX_SPECIFIC', '', 'cap') })],
     ['the default path ignores the producer\'s feature', 'A2', Object.assign({}, base, { ctx: mutate(CTX_SRC, 'var feature = featureOf();', "var feature = 'ask';", 'feature') })],
+    ['Home sends the drilled company\'s question down the free-text path', 'H2', Object.assign({}, base, { home: mutate(HOME_BLOCK, "      if (role === 'accountant' && (m = HOME_Q_WHY_RE.exec(q))) return _acctAnalyzeRun(m[1]);\n", '', 'home why') })],
     ['Home sends the analyst to the accountant\'s builder', 'H1', Object.assign({}, base, { home: mutate(HOME_BLOCK, "if (role === 'analyst') return _analystAskRun(q);", "if (role === 'analyst') return _acctAskRun(q);", 'home route') })],
   ];
   let armFail = 0;

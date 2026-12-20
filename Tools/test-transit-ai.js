@@ -2,8 +2,9 @@
  *
  *   node Tools/test-transit-ai.js
  *
- * Owner 2026-11-05: "add AI assistants like inventory has for both analyst and accountant". RRV8/transit.html now
- * carries Home's assistant card (RR Accounting / Analyst Assistant, ask box, answer band) and the analyst day brief.
+ * Owner 2026-11-05: "add AI assistants like inventory has for both analyst and accountant". RRV8/transit.html carried
+ * Home's assistant card and the analyst day brief; since UI-284 both are asked from the RapidReconciler AI panel
+ * (itAskRun, itBriefRun) and the brief shows its computed lead.
  *
  * WHAT IT PINS, each against the SHIPPING source (sliced from transit.html, ai-docs.js, ai-gate.js, config.js):
  *   R  api/v1/ai/* goes to VALC (RR_VALC_PREFIXES, as on Home); /in-transit/* still goes to the data services.
@@ -16,7 +17,8 @@
  *   P  the prompt carries In Transit's own grounding and never Inventory's (ANALYST_GROUNDING tells the model
  *      in-transit is a separate surface), the level's data-access line, and In Transit's doc links only.
  *   D  ai-docs.js: Home's catalog is unchanged by the In Transit guides; In Transit's lists only its own.
- *   C  the card's Off wording comes from the shared gate's three Off facts (plan, administrator, this browser).
+ *   C  the panel's Off answers come from the shared gate's Off facts (plan, administrator, neither), and the day
+ *      brief's Off answer leads with the computed lead.
  * Every group has mutation arms that must turn it red.
  *
  * BLIND SPOTS, named: no model call (what the model writes is not tested), no layout. The page is exercised in
@@ -112,18 +114,19 @@ function build(page, docs, gate, config) {
         sliceFn(page, '_aiDocCatalogPrompt'), sliceLine(page, 'var AI_EPS = '), sliceFn(page, 'sumOf'), sliceFn(page, 'itCoLabel'),
         sliceFn(page, 'itAcctFacts'), sliceFn(page, 'itAnalystCounts'), sliceFn(page, 'itAnalystFacts'), sliceFn(page, 'itBriefChips'), sliceFn(page, 'itBriefLead'),
         sliceFn(page, 'itPrompt'),
-        'var S = { tab: "health" }; var _asking = false;',
+        'var S = { tab: "health" }; var _convo = null; var _briefSrc = null;',
+        'function errText(e) { return String(e && e.message || e); } function _aiExtractDocs(t) { return { text: t, slugs: [] }; }',
         'var _gate = (window.RRV8 && RRV8.aiGate) ? RRV8.aiGate({ fetch: rrFetch, activeDb: activeDb }) : null;',
         'function entitledViews() { var o = []; if (canAnalyst()) o.push("analyst"); if (canAccountant()) o.push("accountant"); return o; }',
         'function viewRole() { return window.__role || "accountant"; }',
-        sliceFn(page, 'setAsstTier'),
         // itSources with its four reads stubbed: the rows carry a currency, the page has not learned one yet.
         'S.company = "90002"; S.period = "2025-06-30"; S.currency = {}; S.history = { "90002": [] }; function curOf(co) { return S.currency[co] || ""; }',
         'function soft(p) { return p.then(null, function () { return null; }); }',
         'function itPeriodRows() { return Promise.resolve([{ CompanyNumber: "90002", Currency: "GBP ", OOB: 10 }]); }',
         'function itReportCounts() { return Promise.resolve([]); } function itTxvData() { return Promise.resolve({ data: [], aggregates: {} }); } function itOrdersData() { return Promise.resolve([]); }',
-        sliceFn(page, 'itSources'),
-        'this.api = { rrFetch, itAcctFacts, itAnalystCounts, itAnalystFacts, itBriefChips, itBriefLead, itPrompt, setAsstTier, _routesToValc, itSources, S: S };'
+        sliceFn(page, 'itSources'), sliceFn(page, 'itAskRun'), sliceLine(page, 'var IT_BRIEF_ASK = '), sliceFn(page, 'itBriefRun'),
+        'function setBrief(b) { _briefSrc = b; }',
+        'this.api = { rrFetch, itAcctFacts, itAnalystCounts, itAnalystFacts, itBriefChips, itBriefLead, itPrompt, itAskRun, itBriefRun, setBrief, ROLE_ASST, _routesToValc, itSources, S: S };'
     ].join('\n');
     vm.runInContext(code, sb, { filename: 'transit.html:ai' });
     sb.el = el; sb.store = store;
@@ -277,26 +280,24 @@ async function run(page, docs, gate, config, log) {
     const xs = await api.itSources('analyst');
     c('X1 the analyst\'s sources carry the company\'s currency from its rows', [xs.currency, api.S.currency['90002']], ['GBP', 'GBP']);
 
-    // C: the card's Off wording, from the shared gate
-    if (!gate) { bad++; if (log !== false) console.log('  FAIL RRV8/ai-gate.js does not exist yet, so the card cannot be checked'); }
+    // C: the panel's Off answers, from the shared gate (UI-284: the card that showed them is gone)
+    if (!gate) { bad++; if (log !== false) console.log('  FAIL RRV8/ai-gate.js does not exist yet, so the Off answers cannot be checked'); }
     else {
         sb.db = { n: 'RapidReconciler_Test', perms: { dm: true, ac: true } };
-        sb.__role = 'accountant';
+        const why = async (vr) => { const r = await api.itAskRun('What makes up the out of balance?', vr); return r && !r.ok ? r.why : JSON.stringify(r); };
         sb.RRAI.get = () => 'off'; sb.RRAI.plan = () => 'off'; sb.RRAI.featureOff = () => false;
-        api.setAsstTier();
-        c('C1 an Off plan names who can add it (the gate\'s sentence)', sb.el('acctAiGreeting').textContent, sb.RRV8.aiGate({ fetch() {}, activeDb() { return {}; } }).AI_NOT_IN_PLAN);
-        c('C1 and the box says so and cannot be used', [sb.el('acctAskInput').disabled, sb.el('acctAskInput').placeholder], [true, 'Not part of this plan.']);
+        c('C1 an Off plan names who can add it (the gate\'s sentence)', await why('accountant'), sb.RRV8.aiGate({ fetch() {}, activeDb() { return {}; } }).AI_NOT_IN_PLAN);
         sb.RRAI.plan = () => 'full'; sb.RRAI.featureOff = (f) => f === 'ask';
-        api.setAsstTier();
-        c('C2 an administrator\'s Off names that', /turned off for this database/.test(sb.el('acctAiGreeting').textContent), true);
+        c('C2 an administrator\'s Off names that', /turned off for this database/.test(await why('analyst')), true);
         sb.RRAI.featureOff = () => false;
-        api.setAsstTier();
         // UI-281 (owner 2026-12-19): no browser switch any more, so an Off that is neither plan nor feature names none.
-        c('C3 an Off that is neither plan nor feature names no switch', /Turn AI on|switched off/i.test(sb.el('acctAiGreeting').textContent), false);
-        sb.RRAI.get = () => 'full'; sb.__role = 'analyst';
-        api.setAsstTier();
-        c('C4 on: the analyst\'s card is the RR Analyst Assistant, box open', [sb.el('aiAsstName').textContent, sb.el('aiAnsLabel').textContent, sb.el('acctAskInput').disabled],
-            ['RR Analyst Assistant', 'RR Analyst Assistant', false]);
+        c('C3 an Off that is neither plan nor feature names no switch', /Turn AI on|switched off/i.test(await why('accountant')), false);
+        c('C4 the two views keep their assistants\' names; a view with none takes the panel\'s default path',
+            [api.ROLE_ASST.analyst, api.ROLE_ASST.accountant, await api.itAskRun('q', 'admin')], ['RR Analyst Assistant', 'RR Accounting Assistant', null]);
+        api.setBrief({ src: {}, lead: 'Start with Data Health.' });
+        const br = await api.itBriefRun();
+        c('C5 the day read\'s Off answer leads with the computed lead, then the reason', [br.ok, br.why.indexOf('Start with Data Health. ') === 0, /Turn AI on/.test(br.why)], [false, true, false]);
+        sb.RRAI.get = () => 'full';
     }
     return bad;
 }
@@ -333,8 +334,8 @@ arm('no data-access line', 'page', "      + (G.dataAccessLine ? G.dataAccessLine
 arm('the doc catalog not scoped to In Transit', 'page', "RRV8.aiDocs.catalogPrompt('token', role, 'it')", "RRV8.aiDocs.catalogPrompt('token', role)");
 arm('Home\'s catalog defaults to In Transit', 'docs', "module = module || 'inv';", "module = module || 'it';");
 arm('In Transit guides offered on every module', 'docs', "var r = DOCS[k].roles, m = DOCS[k].modules || ['inv'];", "var r = DOCS[k].roles, m = ['inv', 'it'];");
-arm('every Off reads as the removed browser switch', 'page', "      : off ? off.why\n", "      : off ? 'Switched off. Turn AI on for reconciliation help.'\n");
-arm('the analyst card keeps the accounting name', 'page', "$('aiAsstName').textContent = ROLE_ASST[vr] || '';", "$('aiAsstName').textContent = 'RR Accounting Assistant';");
+arm('every Off reads as the removed browser switch', 'page', "if (tier === 'off') return Promise.resolve({ ok: false, why: _gate.offWhy('ask').why });", "if (tier === 'off') return Promise.resolve({ ok: false, why: 'Switched off. Turn AI on for reconciliation help.' });");
+arm('the day read\'s Off answer drops the lead', 'page', "if (tier === 'off') return Promise.resolve({ ok: false, why: b.lead + ' ' + _gate.offWhy('summaries').why });", "if (tier === 'off') return Promise.resolve({ ok: false, why: _gate.offWhy('summaries').why });");
 arm('the analyst facts lose the currency', 'page', '        if (withCur) base.currency = S.currency[S.company] = trim(withCur.Currency);\n', '');
 
 (async function () {

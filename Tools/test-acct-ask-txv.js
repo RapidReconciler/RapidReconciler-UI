@@ -7,7 +7,7 @@
  * its facts carried only the reconciliation components. The owner: "not acceptable on the full or
  * enhanced plans. You do have access to variance totals by period in table RCLC2." The RCLC2 residual
  * (recstatus = 1) is what /inventory/transactions serves. This slices the SHIPPED fact builder and the
- * SHIPPED askAcct out of home.html, runs them with I/O stubbed, and reads the prompt that is sent.
+ * SHIPPED _acctAskRun (the AI panel's accountant question since UI-284) out of home.html, runs them with I/O stubbed, and reads the prompt that is sent.
  *
  *   A1  the facts give each company's variance by module and its largest groups (module, category,
  *       order/doc type, documents, net), for the viewed period and across loaded periods, with
@@ -126,7 +126,7 @@ function load(html, config) {
     extractVarFn(html, '_money'),
     'var _acctTxvCache = null;',
     'var _txAllInflight = {};',   // UI-256: _acctTxvRows reads through _txFetchAll
-    ...['fmtPeriod', '_ccySym', '_ccyExact', '_coOf', '_txScope', '_txModuleOf', '_txFetchAll', '_acctTxvRows', '_acctTxvFactLines', '_acctPeriodsOf', '_askTaken', '_acctAskRun', 'askAcct']
+    ...['fmtPeriod', '_ccySym', '_ccyExact', '_coOf', '_txScope', '_txModuleOf', '_txFetchAll', '_acctTxvRows', '_acctTxvFactLines', '_acctPeriodsOf', '_acctAskRun']
       .map((n) => extractFn(html, n)),
   ].join('\n');
   vm.runInContext(src, sb, { filename: 'home.html:acct-ask' });
@@ -183,9 +183,9 @@ async function runCases(html) {
   for (const tier of ['full', 'scrubbed']) {
     st.tier = tier; st.prompt = null; st.fetches = 0; sb._acctTxvCache = null; sb._acctAsking = false;
     vm.runInContext('_acctTxvCache = null; _acctAsking = false;', sb);
-    sb.askAcct('which transaction type is causing the most problems');
+    sb._acctAskRun('which transaction type is causing the most problems');
     await settle(); await settle(); await settle();
-    check('A4 ' + tier + ': askAcct fetches the RCLC2 rows and sends them with the "which type" shape',
+    check('A4 ' + tier + ': _acctAskRun fetches the RCLC2 rows and sends them with the "which type" shape',
       [st.fetches, st.area, !!st.prompt && st.prompt.includes('Transaction variance by type'),
        !!st.prompt && st.prompt.includes('Mfg Cost Mismatch, WO/IC'), !!st.prompt && st.prompt.includes('which transaction, document or order type')],
       [1, 'inventory/transactions', true, true, true]);
@@ -195,14 +195,14 @@ async function runCases(html) {
   }
   st.tier = 'grounded'; st.prompt = null; st.fetches = 0;
   vm.runInContext('_acctTxvCache = null; _acctAsking = false;', sb);
-  sb.askAcct('which transaction type is causing the most problems');
+  sb._acctAskRun('which transaction type is causing the most problems');
   await settle(); await settle(); await settle();
   check('A4 Basic: no fetch, no type facts and no instruction pointing at them, the Ask still answers',
     [st.fetches, !!st.prompt, !!st.prompt && st.prompt.includes('Transaction variance by type'),
      !!st.prompt && st.prompt.includes('which transaction, document or order type')], [0, true, false, false]);
   st.tier = 'full'; st.fail = true; st.prompt = null;
   vm.runInContext('_acctTxvCache = null; _acctAsking = false;', sb);
-  sb.askAcct('which transaction type is causing the most problems');
+  sb._acctAskRun('which transaction type is causing the most problems');
   await settle(); await settle(); await settle();
   check('A4 a failed fetch still sends the prompt, saying it could not be loaded',
     !!st.prompt && st.prompt.includes('could not be loaded'), true);
@@ -226,7 +226,7 @@ async function runCases(html) {
   }
   if (shippedFailures === 0) {
     // No rows means no fix facts either, so A5's prompt case reddens with A4 -- correctly.
-    await arm('askAcct no longer loads the rows on Full / Enhanced', 'A4,A5',
+    await arm('_acctAskRun no longer loads the rows on Full / Enhanced', 'A4,A5',
       HOME.replace("var _txvP = (tier === 'full' || tier === 'scrubbed')", "var _txvP = (false)"));
     await arm('the catalog fixes are not added', 'A5',
       HOME.replace('    if (fixes.length) {\n      lines.push(', '    if (false) {\n      lines.push('));
