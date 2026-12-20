@@ -14,6 +14,7 @@
  *   A2  a producer with no builder for the view (ask returns null) takes the default path under ITS feature, with
  *       the page and scope in the prompt and the company masked below Full
  *   A3  an empty question, a missing gate and an unknown feature each fail safe
+ *   A4  an admin-*.html page with no producer asks under the admin feature (UI-283); any other page under ask
  *   H1  Home routes the analyst and the accountant to their own builders and the admin view to the default path
  *       under the admin feature; reading its context chooses no company
  *   T1  In Transit routes a view with an assistant to itAskRun and one without to the default path
@@ -137,6 +138,14 @@ async function run(srcs) {
     check('A3', 'empty question, missing gate, unknown feature',
       !empty.ok && empty.why === 'Type a question first.' && !nogate.ok && /did not load on this page/.test(nogate.why) && f.sent[0].feature === 'ask',
       JSON.stringify([empty, nogate, f.sent])); }
+
+  // A4 (UI-283): an admin page asks under admin with no producer; any other page under ask.
+  { const adm = sandbox(ctxSrc, { file: 'admin-users.html' });
+    await adm.C.ask('What does this page control?');
+    const inv = sandbox(ctxSrc, { file: 'inventory-reroll.html' });
+    await inv.C.ask('What does this page do?');
+    check('A4', 'an admin page with no producer asks under admin; another page under ask',
+      adm.sent[0] && adm.sent[0].feature === 'admin' && inv.sent[0] && inv.sent[0].feature === 'ask', JSON.stringify([adm.sent, inv.sent].map((s) => s.map((x) => x.feature)))); }
 
   // H1: Home's producer, run as shipped.
   { const { sb, C, sent } = sandbox(ctxSrc, { file: 'home.html', title: 'Home — RapidReconciler' });

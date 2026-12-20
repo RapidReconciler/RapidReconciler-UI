@@ -7,11 +7,10 @@
  *
  *   RRFrame.modules()                    the modules a customer can license, in V7's order
  *   RRFrame.moduleMenuHtml(caps, current) the Module pill's menu markup
- *   RRFrame.wireUniSearch()              the RR University pill's search popover (UI-229)
  *
- * Loaded by both pages before their inline scripts, NOT deferred: Home's wire() calls wireUniSearch() and
- * its _homeModules() / _moduleMenuHtml() delegate here. Tools/test-module-pill.js and
- * Tools/test-uni-search.js run this file's source.
+ * Loaded by both pages before their inline scripts, NOT deferred: Home's _homeModules() / _moduleMenuHtml()
+ * delegate here. Tools/test-module-pill.js runs this file's source. (The RR University pill's popover lived here
+ * until UI-283, 2026-12-20: the AI launcher replaced the pill.)
  */
 (function (global) {
   'use strict';
@@ -57,85 +56,9 @@
     }).join('');
   }
 
-  // ---- RR University pill (bottom cluster) -----------------------------------
-  // Moved here from Home's wire() unchanged, so In Transit's pill is the same control. The page provides
-  // window.rrUserModules (the University module keys this user can reach) and loads Tools/home-search.js.
-  function wireUniSearch() {
-    // UI-229. RR University search: no AI, scoped to the modules this user can access. Tools/home-search.js
-    // loads Lunr and the section index on the first keystroke and keeps them. A read that fails says so in the
-    // popover and points at the full University, rather than looking like "no results".
-    var haUniBtn = $('haHelp'), haUniMenu = $('haUniMenu'), haUniQ = $('haUniQ');
-    if (haUniBtn && haUniMenu && haUniQ) {
-      var UNI_HOME = '../RRUniversity/rapidreconciler-university.html';
-      var UNI_NAMES = { inventory: 'Inventory', ap: 'A/P', transfers: 'Transfers', administrators: 'Administrators' };
-      var uniSeq = 0, uniTimer = null;
-      var uniModules = function () {
-        var m = (typeof window.rrUserModules === 'function') ? window.rrUserModules() : [];
-        return m && m.length ? m : null;   // nothing known: search every guide rather than none
-      };
-      var uniEsc = function (s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; });
-      };
-      var uniFullHref = function (q) { return q ? UNI_HOME + '?q=' + encodeURIComponent(q) : UNI_HOME; };
-      var closeUni = function () { haUniMenu.hidden = true; haUniBtn.setAttribute('aria-expanded', 'false'); };
-      var runUni = function () {
-        var q = haUniQ.value.trim(), out = $('haUniResults'), seq = ++uniSeq;
-        $('haUniAll').href = uniFullHref(q);
-        $('haUniAll').innerHTML = q ? 'See every result in RR University &#8599;' : 'Open RR University &#8599;';
-        if (!q) { out.innerHTML = ''; return; }
-        if (!window.HomeSearch) {
-          out.innerHTML = '<div class="ha-uni-note is-err">The search did not load. Open RR University below to search there.</div>';
-          return;
-        }
-        out.innerHTML = '<div class="ha-uni-note">Searching&hellip;</div>';
-        window.HomeSearch.university(q, { modules: uniModules(), limit: 8 }).then(function (hits) {
-          if (seq !== uniSeq) return;   // a newer keystroke won
-          out.innerHTML = hits.length
-            ? hits.map(function (h) {
-                return '<a class="ha-uni-hit" href="' + uniEsc(h.href) + '" target="_blank" rel="noopener"><b>'
-                  + uniEsc(h.sectionTitle || h.pageTitle) + '</b><span>' + uniEsc(h.pageTitle) + '</span></a>';
-              }).join('')
-            : '<div class="ha-uni-note">No guide section matches &ldquo;' + uniEsc(q) + '&rdquo;.</div>';
-        }).catch(function (err) {
-          if (seq !== uniSeq) return;
-          out.innerHTML = '<div class="ha-uni-note is-err">The search could not load (' + uniEsc(err && err.message ? err.message : 'unknown error')
-            + '). Open RR University below to search there.</div>';
-        });
-      };
-      haUniBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        var willOpen = haUniMenu.hidden;
-        haUniMenu.hidden = !willOpen;
-        haUniBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        if (willOpen) {
-          var m = uniModules();
-          $('haUniScope').textContent = m
-            ? 'Guides for ' + m.map(function (k) { return UNI_NAMES[k] || k; }).join(', ') + ', plus the general guides.'
-            : 'All guides.';
-          haUniQ.focus();
-        }
-      });
-      haUniMenu.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (e.target.closest && e.target.closest('a')) closeUni();   // a result or the full page opens in a new tab
-      });
-      haUniQ.addEventListener('input', function () { clearTimeout(uniTimer); uniTimer = setTimeout(runUni, 180); });
-      $('haUniForm').addEventListener('submit', function (e) {
-        e.preventDefault();
-        window.open(uniFullHref(haUniQ.value.trim()), '_blank', 'noopener');
-        closeUni();
-      });
-      document.addEventListener('click', function () { if (!haUniMenu.hidden) closeUni(); });
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && !haUniMenu.hidden) { closeUni(); haUniBtn.focus(); }
-      });
-    }
-    // END UI-229 popover
-  }
-
   // ---- Clearance below the page for the bottom cluster ----------------------
   // #homeActions is fixed to the viewport bottom and wraps onto more rows as the window narrows or as
-  // controls appear (the Company pill, the role switcher, the AI dock that sidebar.js mounts into it).
+  // controls appear (the Company pill, the role switcher, the help "?" and the AI launcher that mount into it).
   // The page has to end far enough above it that the last content can always be scrolled clear. That
   // used to be a constant (.home-main 96px + .wrap 56px = 152px), measured on 2026-11-05:
   //   1440 / 1280 / 1024 / 900 wide: 2 rows, 107px tall, 45px to spare
@@ -172,6 +95,6 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchClusterClearance);
   else watchClusterClearance();
 
-  global.RRFrame = { modules: modules, moduleMenuHtml: moduleMenuHtml, wireUniSearch: wireUniSearch,
+  global.RRFrame = { modules: modules, moduleMenuHtml: moduleMenuHtml,
                      clusterClearance: clusterClearance, syncClusterClearance: syncClusterClearance };
 })(window);
