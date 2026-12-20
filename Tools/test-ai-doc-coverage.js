@@ -136,7 +136,10 @@ console.log('=== every page that calls the AI is wired, or exempt with a reason 
 // UI-240 slice 2: a page can now send one WITHOUT the path in its source, by loading the shared gate
 // (RRV8/ai-gate.js) and calling its explain(). Home is the first: after the move, every `ai/explain` left in
 // home.html is a comment, so the path alone matched it only by accident. Loading the gate is the call.
-const AI_CALL = /ai\/explain|<script[^>]+src=["']ai-gate\.js["']/;
+//
+// UI-283: every page loads the gate now, for the AI launcher's panel, so loading it no longer marks a page's OWN AI
+// surface. Building one does: `RRV8.aiGate(` in the page. The launcher's panel is checked on its own below.
+const AI_CALL = /ai\/explain|RRV8\.aiGate\s*\(/;
 
 // A page counts as WIRED when it loads the shared module AND does all three of the
 // things that make a link safe: asks for slugs, validates them, renders them. Any
@@ -190,6 +193,26 @@ for (const page of Object.keys(EXEMPT)) {
     } else {
         ok(page + ' still calls the AI, exemption still meaningful');
     }
+}
+
+// UI-283: the AI launcher's panel is a surface on every page. Its default answers ask for slugs and validate them
+// (ai-context.js) and the panel renders the strip (ai-launcher.js); a page's own builder brings its own links.
+console.log('');
+console.log('=== the AI launcher panel is wired ===');
+{
+    const ctx = fs.readFileSync(path.join(RRV8, 'ai-context.js'), 'utf8');
+    const launcher = fs.readFileSync(path.join(RRV8, 'ai-launcher.js'), 'utf8');
+    const lacks = [];
+    if (!/aiDocs\.catalogPrompt\s*\(/.test(ctx)) lacks.push('ai-context.js asks for slugs');
+    if (!/aiDocs\.extractDocs\s*\(/.test(ctx)) lacks.push('ai-context.js validates slugs');
+    if (!/aiDocs\.renderStrip\s*\(/.test(launcher)) lacks.push('ai-launcher.js renders the strip');
+    const noDocs = pages.filter(p => {
+        const s = fs.readFileSync(path.join(RRV8, p), 'utf8');
+        return /ai-launcher\.js/.test(s) && !(/<script[^>]+src=["']ai-docs\.js["']/.test(s) && /<link[^>]+href=["']ai-docs\.css["']/.test(s));
+    });
+    if (noDocs.length) lacks.push('pages with the launcher but not ai-docs.js/.css: ' + noDocs.join(', '));
+    if (lacks.length) fail('the AI launcher panel is not doc-wired', lacks.join('\n'));
+    else ok('ai-context.js + ai-launcher.js wired; every launcher page loads ai-docs.js and ai-docs.css');
 }
 
 console.log('');

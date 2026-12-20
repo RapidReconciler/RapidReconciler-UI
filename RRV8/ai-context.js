@@ -76,6 +76,8 @@
   function featureOf() {
     var f = _producer && _producer.feature;
     try { f = (typeof f === 'function') ? f() : f; } catch (_) { f = null; }
+    // UI-283: an admin-*.html page asks under admin without registering anything (decision 8).
+    if (!f && /^admin-/.test((_producer && _producer.page) || pageKey())) f = 'admin';
     return (f && window.RRAI && RRAI.FEATURES && RRAI.FEATURES.indexOf(f) >= 0) ? f : 'ask';
   }
 

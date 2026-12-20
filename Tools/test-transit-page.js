@@ -306,8 +306,8 @@ function run(page, config, log) {
     const markup = page.replace(/<script\b[\s\S]*?<\/script>/g, '');
     c('G1 no Accountant/Analyst lens toggle and no top controls row',
         ['id="itLens"', 'data-lens=', 'id="itCompany"', 'id="itPeriod"', 'class="it-controls"', 'id="itTabs"'].filter((s) => markup.indexOf(s) >= 0), []);
-    c('G1 Home\'s frame is there: role hero, #subNav, period chart, the cluster with the view switcher',
-        ['id="roleHero"', 'id="subNav"', 'id="periodWidget"', 'id="homeActions"', 'id="haRoles"', 'id="haMod"', 'id="haCos"', 'id="haDb"', 'id="haUni"'].filter((s) => markup.indexOf(s) < 0), []);
+    c('G1 Home\'s frame is there: role hero, #subNav, period chart, the cluster with the view switcher and the AI launcher host',
+        ['id="roleHero"', 'id="subNav"', 'id="periodWidget"', 'id="homeActions"', 'id="haRoles"', 'id="haMod"', 'id="haCos"', 'id="haDb"', 'data-ai-host'].filter((s) => markup.indexOf(s) < 0), []);
     c('G1 it links Home\'s stylesheet and Home\'s shared frame script',
         [/<link href="home-frame\.css" rel="stylesheet">/.test(page), /<script src="home-frame\.js"><\/script>/.test(page)], [true, true]);
 

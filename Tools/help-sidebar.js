@@ -27,6 +27,8 @@
    rather than covering it. There is no scrim and focus is NOT moved — the
    page stays fully interactive so the user reads help while working. Close
    with the × button, Escape, or by clicking the "?" trigger again.
+   It shares the right edge with the V8 AI panel (RRV8/ai-launcher.js): opening one closes the other, through the
+   `rrv8:sidepanel` event (UI-283).
    No dependencies.
 ============================================================ */
 (function () {
@@ -185,7 +187,14 @@
     }
 
     function show(el, on) { if (el) el.hidden = !on; }
+    // UI-283: one side panel at a time (owner 2026-12-19). The V8 AI panel (RRV8/ai-launcher.js) shares this edge:
+    // each announces itself when it opens and closes when the other does.
+    function announce() {
+      try { window.dispatchEvent(new CustomEvent('rrv8:sidepanel', { detail: { panel: 'help' } })); } catch (_) {}
+    }
+    window.addEventListener('rrv8:sidepanel', function (e) { if (e.detail && e.detail.panel !== 'help' && isOpen()) close(); });
     function openGlossary() {
+      announce();
       titleEl.textContent = 'Terms on this page';
       // '1' (or an empty value) keeps the old show-everything behaviour for any page
       // that has not declared a surface yet.
@@ -200,6 +209,7 @@
     }
 
     function openSrc(src, title, band) {
+      announce();
       titleEl.textContent = title || 'How this works';
       var want = embedSrc(src);
       // Reload only when the target changes — keeps the panel snappy on reopen.

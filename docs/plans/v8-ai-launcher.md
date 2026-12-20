@@ -484,6 +484,21 @@ holds them.
 | A page's question builder failed | "This page could not build the question. Reload the page and try again." |
 | Any other failure | "Could not reach AI just now. Try again in a moment." (the gate's existing sentence) |
 
+### Step 4 (UI-283): the launcher and the panel
+
+| Where | Old text | New text |
+|---|---|---|
+| Launcher button, every page | none | icon only (option C); tooltip "Ask RapidReconciler AI"; screen-reader name "RapidReconciler AI" |
+| Panel header | none | "RapidReconciler AI"; close button "Close RapidReconciler AI" |
+| Panel context line | none | "<page title> · Company <number> · <period>" (company and period only where the page has them) |
+| Panel input | none | placeholder "Ask a question…"; button "Ask"; while answering "Thinking…" |
+| Home and In Transit bottom bar | "RR University" pill with its search popover ("Search RR University", "Open RR University ↗", "See every result in RR University ↗") | removed; the launcher ends the row |
+| RR University: How to Search, Part 4 | "On the Home page, click RR University at the bottom right and type … This search works whether or not your plan includes the AI assistant." | "The RapidReconciler AI button, a blue tile with a graduation cap at the bottom right of every page, opens a panel beside your work. It knows which page you're on, answers how-to questions from these guides, and links the guide it used. It is part of your AI plan: when your plan doesn't include Ask a question, the panel says so." + "Without the AI assistant, the ? on each page still opens that page's guide beside your work, and this University searches every guide." |
+| RR University: Administrator start here, AI features | Ask a question: "The ask boxes on Home and the As Of page."; Administrator assistant: "The Ask-AI questions on the administrator Home." | Ask a question: "The RapidReconciler AI panel (the blue button at the bottom right of every page) and the ask boxes on Home and the As Of page. Questions about RapidReconciler itself are answered from RR University."; Administrator assistant: "… and questions asked in the RapidReconciler AI panel on the administrator pages." |
+
+**Measured layout (headless Chrome, Home's real bar markup and CSS, 2026-12-20):** at 1280 wide the launcher ends
+the row after View; at 1024 it wraps to a second row, as the wider University pill did at that width.
+
 ## Suggested order
 
 1. Route the five pages through `ai-gate.js` (no visible change beyond consistent

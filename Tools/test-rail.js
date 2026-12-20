@@ -424,7 +424,7 @@ function runP1(sidebarSrc) {
   parseInto(doc.body, '<div id="homeActions" data-help-host></div><div class="wl-top" id="head"></div>', doc);
   let headClicks = 0;
   doc.getElementById('head').addEventListener('click', () => { headClicks++; });
-  vm.runInNewContext(sidebarSrc, { window: { RRV8: { GLOSSARY: '- MODEL DMAAI TABLE [ON=home]: the routing.' } }, document: doc, console });
+  vm.runInNewContext(sidebarSrc, { window: { RRV8: { GLOSSARY: '- MODEL DMAAI TABLE [ON=home]: the routing.' }, addEventListener() {}, dispatchEvent() {} }, CustomEvent: function () {}, document: doc, console });
   // Painted after the panel loaded, the way every Home band is.
   doc.getElementById('head').innerHTML = page().api._bandHelpHtml('acct-co', 'Acme (Co 100)');
   const btn = doc.querySelector('.band-help');

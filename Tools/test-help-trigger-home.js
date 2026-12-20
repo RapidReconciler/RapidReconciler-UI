@@ -168,7 +168,7 @@ function arm(label, want, sidebarSrc, homeHtml) {
   console.log('  ' + (ok ? 'ok  ' : 'FAIL') + '  arm reddened ' + (got.join(',') || 'nothing') + '; needed ' + want);
 }
 if (shippedFailures === 0) {
-  arm('data-help-host removed from home.html', 'T1,T2', SIDEBAR, HOME.replace(' data-help-host>', '>'));
+  arm('data-help-host removed from home.html', 'T1,T2', SIDEBAR, HOME.replace(' data-help-host data-ai-host>', ' data-ai-host>'));
   arm('help-sidebar.js ignores data-help-host', 'T1,T2', SIDEBAR.replace("document.querySelector('[data-help-host]')", 'null'), HOME);
   arm('the controls row is packed to the right', 'T4', SIDEBAR, HOME.replace('.home-actions { position: fixed;', '.home-actions { justify-content: flex-end; position: fixed;'));
 }

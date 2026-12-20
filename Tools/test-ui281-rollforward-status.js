@@ -15,7 +15,8 @@
  *   S5  both: the GL line, then "clear the GL first"; the variance sentence is not repeated
  *   S6  no rows in scope is not a clean result, and a company outside the user's access says so
  *   S7  more than 12 accounts: the first 12, then how many more
- *   P1  the page calls no AI: no gate, no explain, no RRAI level read, no ai-gate.js include
+ *   P1  the page calls no AI of its own: no gate built, no explain, no RRAI level read; it loads ai-gate.js only
+ *       with the AI launcher, whose panel is the one AI surface on the page (UI-283)
  *   P2  the band is painted by rfStatusText from breakSummary, and the eyebrow carries no AI sparkle
  *
  * MUTATION CONTROLS: the "both" case printing the variance sentence too must turn S5 red; dropping the account
@@ -82,8 +83,8 @@ cases(load(SRC));
 const real = failures;
 
 console.log('\npage wiring:');
-check('P1', 'the page calls no AI',
-  [/api\/v1\/ai\//.test(PAGE), /RRV8\.aiGate\b/.test(PAGE), /<script src="ai-gate\.js">/.test(PAGE), /RRAI\.get\(/.test(PAGE)],
+check('P1', 'the page calls no AI of its own (the gate is loaded for the launcher only)',
+  [/api\/v1\/ai\//.test(PAGE), /RRV8\.aiGate\b/.test(PAGE), /<script src="ai-gate\.js">/.test(PAGE) && !/<script defer src="ai-launcher\.js">/.test(PAGE), /RRAI\.get\(/.test(PAGE)],
   [false, false, false, false]);
 check('P2', 'the band is painted by rfStatusText from breakSummary',
   /body\.textContent = rfStatusText\(breakSummary\(\), _scopeError\);/.test(PAGE), true);
