@@ -515,7 +515,7 @@ holds them.
 |---|---|---|
 | Launcher button, every page | none | icon only (option C); tooltip "Ask RapidReconciler AI"; screen-reader name "RapidReconciler AI" |
 | Panel header | none | "RapidReconciler AI"; close button "Close RapidReconciler AI" |
-| Panel context line | none | "<page title> · Company <number> · <period>" (company and period only where the page has them) |
+| Panel context line | none | "<page title> · Company <number> · <period>" (company and period only where the page has them; UI-286: no period on Home's admin view, and no "[DEV] " tab tag in the title) |
 | Panel input | none | placeholder "Ask a question…"; button "Ask"; while answering "Thinking…" |
 | Home and In Transit bottom bar | "RR University" pill with its search popover ("Search RR University", "Open RR University ↗", "See every result in RR University ↗") | removed; the launcher ends the row |
 | RR University: How to Search, Part 4 | "On the Home page, click RR University at the bottom right and type … This search works whether or not your plan includes the AI assistant." | "The RapidReconciler AI button, a blue tile with a graduation cap at the bottom right of every page, opens a panel beside your work. It knows which page you're on, answers how-to questions from these guides, and links the guide it used. It is part of your AI plan: when your plan doesn't include Ask a question, the panel says so." + "Without the AI assistant, the ? on each page still opens that page's guide beside your work, and this University searches every guide." |
@@ -572,7 +572,7 @@ modals' AI strips are gone; each read is a suggested question in the panel.
 | Panel answer, day read not loaded | none | "Your accuracy checks have not loaded yet. Try again in a moment." (Home) / "Your In Transit checks have not loaded yet. Try again in a moment." |
 | Panel suggestion, In Transit accountant | none | "What makes up Company N's out of balance?" |
 | Home admin, Here's your day rows | "Explain" button on each row (AI plans only) and the answer panel under the list | removed; "Open" stays |
-| Panel suggestions, Home admin | none | "Explain: <band> — <item>" for each item, worst first |
+| Panel suggestions, Home admin | none | ~~"Explain: <band> — <item>"~~ UI-286 (owner 2026-12-20, "Fix all three"): a red or amber item shaped "<name>: <detail>" reads "What's wrong with <name>, and what should I do?"; any other item "<band>: <item>. What should I do?". Each item, worst first |
 | Data Health bands and Transaction Variance card heads | "✦ AI" when AI is on, "View →" when off | "View →" always; title "Open <subject>" |
 | Walkthrough rail, a band's card | "✦ Open the AI analysis of this →" | "Open <subject> →" (the band link's own title, e.g. "Open the model DMAAI review →") |
 | Offset entry modal | AI strip ("Reading the entry…", then a one-line read) | removed; the footer gets the launcher tile (title "Ask RapidReconciler AI about this entry") |
@@ -580,7 +580,7 @@ modals' AI strips are gone; each read is a suggested question in the panel.
 | Panel suggestion, an entry modal open | none | "Summarize this entry for the approver" |
 | Panel answer, no entry open | none | "Open a company's adjusting entry first." / "Open a balancing entry first." |
 | Model DMAAI band help ("What to do") | "AI (or View) opens the Model DMAAI Review" | "View opens the Model DMAAI Review" |
-| RR University: Administrator start here, Your Home Screen | "each item also has Explain" + an Explain pill on both rows of the picture | the panel offers each item as "Explain: …"; the picture shows Open only |
+| RR University: Administrator start here, Your Home Screen | "each item also has Explain" + an Explain pill on both rows of the picture | the panel offers each item as a question (UI-286: "What's wrong with Data loads, and what should I do?"); the picture shows Open only |
 | Same guide, The five features table | daily brief and worklist reads; company analysis on click, cardex Investigate; ask boxes on Home and As Of; the AI line on entries; Ask-AI questions on the admin Home | each row names the panel questions it now governs |
 | RR University: Start here Inventory, the steps | "carries the RapidReconciler AI read of the company (when AI is on)" | "carries RapidReconciler's start-here line for the company"; each step card also links to the page behind it |
 | RR University: Cardex variance 1.4 | "Investigate asks RapidReconciler to read the item's position…" | the panel's "Why doesn't this item tie?" reads the item's position… (5a removed the button; this guide was missed then) |

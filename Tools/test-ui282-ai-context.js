@@ -94,6 +94,13 @@ async function run(srcs) {
   { const { C } = sandbox(ctxSrc);
     const c = C.current();
     check('C1', 'no producer: page, title and database', c.page === 'admin-users' && c.title === 'Users' && c.database === 'RapidReconciler_Prod_V8' && c.view === '' && c.focus === null, JSON.stringify(c)); }
+  // C1b (UI-286): the database category config.js puts on the tab stays off the title the panel and the prompt read
+  { const { C, sent } = sandbox(ctxSrc, { title: '[DEV] Users \u2014 RapidReconciler' });
+    const c = C.current();
+    await C.ask('What does this page control?');
+    const p = (sent[0] || {}).prompt || '';
+    check('C1b', 'a "[DEV] " tab tag is not in the title or the prompt',
+      c.title === 'Users' && /"Users" page/.test(p) && !/\[DEV\]/.test(p), JSON.stringify({ title: c.title, prompt: p.slice(0, 120) })); }
   // C2
   { const { C, errors } = sandbox(ctxSrc);
     C.register({ page: 'p', context: () => ({ view: 'analyst', tab: 'work', company: '90001', period: 'Nov 2026', page: 'ignored' }) });
@@ -172,7 +179,9 @@ async function run(srcs) {
       _wlCauseRun: run('next'), _analystBriefRun: () => run('day')(''), _oeAiRun: () => run('oe')(''), _jeAiRun: () => run('je')(''),
       $: (id) => modals[id] || null, _oeAiEntry: null, _jeSummary: [], _jeRevealing: false, _analystBriefLast: null,
       _acctData: { companies: [{ co: '90001', oob: 50 }, { co: '90002', oob: -3000 }, { co: '90003', oob: 0.5 }] },
-      _admDayItems: [{ band: 'Team & Access', text: 'Access review is overdue' }, { band: 'Licensing', text: '45 days left' }],
+      _admDayItems: [{ band: 'Troubleshooting', text: 'Data loads: 1 issue \u00b7 Data refresh', state: 'watch' },
+                     { band: 'Team & Access', text: 'Access review is overdue', state: 'attention' },
+                     { band: 'Instance health', text: 'Data purge: runs Sunday', state: 'todo' }],
     });
     vm.runInContext(homeBlock, sb, { filename: 'home.html:producer' });
     const sugg = () => C.suggestions().map((x) => x.text);
@@ -184,12 +193,16 @@ async function run(srcs) {
     const ctxAcct = C.current();
     const rb = await C.ask('q2');
     role = 'admin'; sv = 'home';
+    const ctxAdm = C.current();
     await C.ask('q3');
     check('H1', 'Home: analyst, accountant and admin each to their own builder',
       ra.text === 'analyst' && rb.text === 'accountant' && JSON.stringify(calls) === JSON.stringify(['analyst:q1', 'accountant:q2', 'admin:q3'])
       && sent.length === 0 && ctxA.view === 'analyst' && ctxA.tab === 'reports' && ctxA.period === 'Nov 2026'
       && ctxA.company === '' && ctxRec.company === '' && ctxAcct.company === '90002',
       JSON.stringify({ calls, sent: sent.map((x) => x.feature), ctxA, ctxRec, ctxAcct }));
+    // H1b (UI-286): the admin view carries no working period; the accountant's still does (the control)
+    check('H1b', 'Home: no period on the admin view, the accountant\'s period on the accountant view',
+      ctxAdm.view === 'admin' && ctxAdm.period === '' && ctxRec.period === 'Nov 2026', JSON.stringify({ ctxAdm, ctxRec }));
 
     calls.length = 0;
     const got = {};
@@ -210,12 +223,15 @@ async function run(srcs) {
       entry: ['Summarize this entry for the approver', 'Why is Company 90002 out of balance?'],
       analystCold: ['Which transaction variance should I work first?'],
       analyst: ['What should I start with today?', 'Which transaction variance should I work first?'],
-      admin: ['Explain: Team & Access \u2014 Access review is overdue', 'Explain: Licensing \u2014 45 days left'],
+      // UI-286: a problem shaped "name: detail" asks what is wrong with it; the rest name their band
+      admin: ['What\u2019s wrong with Data loads, and what should I do?',
+              'Team & Access: Access review is overdue. What should I do?',
+              'Instance health: Data purge: runs Sunday. What should I do?'],
     };
     const starts = Object.keys(want).every((k) => want[k].every((t, n) => got[k][n] === t));
     check('H2', 'Home\'s suggestions follow page state, and each is asked on its own path',
       starts && JSON.stringify(calls) === JSON.stringify(['next:90002', 'analyze:90002', 'oe:', 'day:',
-        'admin:Explain this and what I should do about it. Team & Access: Access review is overdue']),
+        'admin:Explain this and what I should do about it. Troubleshooting: Data loads: 1 issue \u00b7 Data refresh']),
       JSON.stringify({ got, calls })); }
 
   // T1: In Transit's producer.
@@ -267,6 +283,9 @@ function mutate(src, from, to, what) {
     ['the default path ignores the producer\'s feature', 'A2', Object.assign({}, base, { ctx: mutate(CTX_SRC, 'var feature = featureOf();', "var feature = 'ask';", 'feature') })],
     ['Home sends the drilled company\'s question down the free-text path', 'H2', Object.assign({}, base, { home: mutate(HOME_BLOCK, "      if (role === 'accountant' && (m = HOME_Q_WHY_RE.exec(q))) return _acctAnalyzeRun(m[1]);\n", '', 'home why') })],
     ['Home sends the analyst to the accountant\'s builder', 'H1', Object.assign({}, base, { home: mutate(HOME_BLOCK, "if (role === 'analyst') return _analystAskRun(q);", "if (role === 'analyst') return _acctAskRun(q);", 'home route') })],
+    ['the tab\'s category tag is left on the title (UI-286)', 'C1b', Object.assign({}, base, { ctx: mutate(CTX_SRC, ".replace(/^\\s*\\[[^\\]\\n]{1,16}\\]\\s*/, '')", '', 'tag strip') })],
+    ['Home sends the period on the admin view (UI-286)', 'H1b', Object.assign({}, base, { home: mutate(HOME_BLOCK, "period: role === 'admin' ? '' : (_briefScope().period || '')", "period: _briefScope().period || ''", 'admin period') })],
+    ['a to-do item is asked "what is wrong" (UI-286)', 'H2', Object.assign({}, base, { home: mutate(HOME_BLOCK, "(it.state === 'attention' || it.state === 'watch') && ", '', 'admin state') })],
   ];
   let armFail = 0;
   for (const [name, want, srcs] of arms) {
