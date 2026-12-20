@@ -453,6 +453,24 @@ pages use it instead of their own wording.
 | As Of | Ask, the browser's AI switch Off | "AI is turned off in this plan." (wrong: it is not the plan) | "AI is switched off for this session. Turn it on in AI Assistant to get a read on this." |
 | Model review, As Of | ai-gate.js failed to load (new) | none | "The AI assistant did not load on this page. Reload the page; if this persists, contact rrsupport@getgsi.com." (In Transit's existing sentence) |
 
+### Step 2 (UI-281): picker out, roll-forward band, optimizer
+
+The two step 1 rows that name "Turn it on in AI Assistant" are superseded here: with the picker gone there is no
+switch to turn on.
+
+| Page | Where | Old text | New text |
+|---|---|---|---|
+| Home, In Transit | bottom bar, dev and QA only | the "AI Off / Basic / Enhanced / Full" level picker | removed |
+| Every AI page | an Off level that is neither the plan nor the administrator's (the browser switch's old case) | "AI is switched off for this session. Turn it on in AI Assistant to get a read on this." | "AI is off for this database." |
+| Home, In Transit | assistant card greeting, same case | "Switched off. Turn AI on for reconciliation help." | "AI is off for this database." |
+| Account roll-forward | the band's eyebrow | "✦ RapidReconciler AI" | "Roll-forward status" |
+| Account roll-forward | the band | an AI-written read, or an Off sentence, or empty | the approved wording ("Roll-forward status band: wording"), plus two cases the table lacked: no rows, "RapidReconciler has no account roll-forward rows for this company, so nothing was checked. This is not a clean result."; a company outside the user's access, "This page was opened for a company that isn’t in your access, so no roll-forward was read." Account lists past 12 end ", and N more". Singular forms read "1 row on 1 account (…) has … so it hasn’t been checked yet. It’s checked once …". |
+| Home (On Hand), As Of | Residual Optimizer button tooltip | "Let AI find the optimal residual-noise cutoff" (Home, AI Off: "Turn on AI in AI settings to optimize the residual-noise cutoff", button disabled) | "Find the cutoff that hides zero-quantity rounding dust" (never disabled) |
+| As Of | Residual noise subtitle | "… Let AI find the cutoff to hide it from the grid …" | "… Find the cutoff to hide it from the grid …" |
+| Home, As Of | optimizer note after a run | the AI's one-sentence rationale, or the computed note | always the computed note ("Hid N residual rows … The next balance up is $X, a clear step to real inventory.") |
+| RR University: Account Roll Forward | "The RapidReconciler AI brief" section | the AI card, What was sent, no fallback | "Roll-forward status" section listing the four readings; "The band uses no AI, so it reads the same on every plan." |
+| RR University: Administrator start here | AI feature table, Reload GL how-to | roll-forward brief under Automatic summaries; residual optimizers under drafting; "under the AI brief" | both entries dropped; "under the Roll-forward status" |
+
 ## Suggested order
 
 1. Route the five pages through `ai-gate.js` (no visible change beyond consistent

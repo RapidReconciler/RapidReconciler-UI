@@ -1137,10 +1137,10 @@ database with nothing set counting as Off.
 
 | Key | Name on the AI Assistant page | Calls |
 |---|---|---|
-| `summaries` | Automatic summaries | Home analyst brief, accountant worklist reads, roll-forward brief |
+| `summaries` | Automatic summaries | Home analyst brief, accountant worklist reads (the roll-forward brief became a computed band, UI-281) |
 | `explain` | Explain a finding | accountant company analysis, Transactions analyzer, cardex Investigate, Model DMAAI review |
 | `ask` | Ask a question | Home ask box (analyst + accountant), As Of ask box and pills |
-| `drafting` | Entry and report drafting | offset + balancing entry AI lines, audit report cover, both residual optimizers |
+| `drafting` | Entry and report drafting | offset + balancing entry AI lines, audit report cover (the residual optimizers are computed since UI-281) |
 | `admin` | Administrator assistant | admin Home, Here's your day's Explain (UI-269; the Ask-AI pills before it) |
 
 Levels use VALC's vocabulary `off | docs | scrubbed | full`; V8 sends `grounded` for `docs` and VALC accepts both.

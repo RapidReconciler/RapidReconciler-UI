@@ -392,17 +392,16 @@
         <div class="perp-contrib-list" id="perpContribList"></div>
         <button type="button" class="band-help is-icon perp-contrib-help" data-help-src="../RRUniversity/start-here-inventory.html#hb-perp-contrib" data-help-title="Top contributors" aria-expanded="false" title="Help: Top contributors" aria-label="Help: Top contributors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button>
       </div>
-      <!-- Grid toolbar: row search · Residual Optimizer (AI picks the optimal
-           dust cutoff; deterministic natural-break math stays in code) · a grid
+      <!-- Grid toolbar: row search · Residual Optimizer (the natural-break
+           dust cutoff, computed; no AI since UI-281) · a grid
            view switch so a reviewer can see exactly which rows were filtered ·
-           row count. Also invokable via the AI Ask ("hide the residual noise"). -->
+           row count. -->
       <div class="perp-resid" id="perpResid" data-band="perp-resid" data-band-state="info">
         <input type="search" class="perp-search" id="perpSearch" placeholder="Search&hellip;" autocomplete="off" aria-label="Search the grid">
         <!-- Active contributor-bar filter, with its own clear. Rendered by
              _renderPerpGrid; hidden when no bar is selected. -->
         <span class="perp-barfilt" id="perpBarFilter" hidden></span>
-        <button type="button" class="perp-opt-btn" id="perpOptBtn" title="Let AI find the optimal residual-noise cutoff">
-          <span class="perp-opt-spark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg></span>
+        <button type="button" class="perp-opt-btn" id="perpOptBtn" title="Find the cutoff that hides zero-quantity rounding dust">
           <span class="perp-opt-label" id="perpOptLabel">Residual Optimizer</span>
         </button>
         <div class="perp-view-switch" id="perpViewSwitch" role="tablist" aria-label="Grid view" hidden>
@@ -418,7 +417,7 @@
         <span class="perp-amt-total" id="perpAmtTotal"></span>
         <button type="button" class="band-help is-icon" data-help-src="../RRUniversity/start-here-inventory.html#hb-perp-resid" data-help-title="Grid tools" aria-expanded="false" title="Help: Grid tools" aria-label="Help: Grid tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button>
       </div>
-      <!-- AI rationale for the optimizer's cutoff (shown after a run). -->
+      <!-- What the optimizer hid (shown after a run). -->
       <div class="perp-opt-note" id="perpOptNote" hidden></div>
       <!-- As-of item grid. -->
       <div class="perp-grid-wrap" id="acctPerpGrid" data-band="perp-grid" data-band-state="info"></div>
@@ -1036,16 +1035,11 @@
 
 <!-- Footer retired — the database picker, view switcher and sign-out live in a
      fixed bottom-right cluster instead. -->
-<!-- data-ai-dock-host tells sidebar.js to mount the AI governance dock as the LAST
-     child of this bar (order: 6, right of the View pill) instead of as a separate
-     fixed bottom-left layer.
-     data-dock-clear is the MINIMUM left inset in px. It still applies: sidebar.js
-     measures any dock it does NOT contain and raises the inset to clear it. With the
-     dock hosted here — or absent entirely in mode=prod — the measurement contributes
-     nothing and the inset stays at this minimum (UI-163). -->
+<!-- data-dock-clear is the MINIMUM left inset in px (UI-163). The AI level dock this
+     bar used to host is gone (UI-281, 2026-12-19), so the inset stays at this minimum. -->
 <!-- UI-238 (2026-10-28): data-help-host puts the help "?" in this bar. help-sidebar.js used to mount it in
      .app-header, which Home hides, so no role ever saw it here. -->
-<div class="home-actions" id="homeActions" data-dock-clear="24" data-ai-dock-host data-help-host>
+<div class="home-actions" id="homeActions" data-dock-clear="24" data-help-host>
   <!-- Account pill — combines the welcome greeting + sign out. Moved to FIRST /
        left (swapped with the database pill per owner preference). Wrapper keeps
        id="homeWelcome" + inner span id="homeWelcomeName" so renderIdentity() fills
@@ -5852,9 +5846,11 @@
   // It is a SUPERSEDED DUPLICATE, not a lost control, and that was checked
   // rather than assumed: the CSS note at :1781 records that the AI rail
   // (`.home-ai` / `.hai-id` / `.hai-spark` / `.hai-tier*`) was retired, and
-  // sidebar.js:764 CREATES `#rrai-dock-seg` and renders the live tier switch
+  // sidebar.js created the dock's segment element and rendered the live tier switch
   // into it from the same `RRAI.TIERS`, wired to the same `RRAI.set()`, on
-  // every V8 page. Retiring the markup left the painter behind.
+  // every V8 page. Retiring the markup left the painter behind. (UI-281,
+  // 2026-12-19: that dock and RRAI.set() are gone too; the listener below now
+  // re-runs on a plan or feature level arriving from ai/health.)
   //
   // The listener below is UNTOUCHED apart from dropping that one dead call:
   // its other three effects (_setAiAsstTier, renderAiBriefing, and the
@@ -7885,7 +7881,6 @@
   var _perpHideResiduals = (function () { try { return localStorage.getItem('rrv8.perpresid') === '1'; } catch (_) { return false; } })();
   var _perpResidualTarget = (function () { try { var v = parseFloat(localStorage.getItem('rrv8.perpresidtgt')); return (isFinite(v) && v >= 0) ? v : 10; } catch (_) { return 10; } })();
   var _perpView = 'kept';          // 'kept' = inventory (residuals hidden) · 'filtered' = the pulled-out rows (review)
-  var _perpOptRunning = false;
   // Residual-noise set: Quantity=0 rows carrying a valuation, smallest |Amount|
   // first, accumulated until the running |Amount| would exceed the target.
   // IDENTICAL to the Full Perpetual page's algorithm (RRV8/inventory-asof.html,
@@ -7908,7 +7903,7 @@
   }
   // Deterministic natural break: the largest absolute gap between consecutive
   // dust amounts — where rounding dust ends and a balance worth reviewing begins.
-  // This is the exact math; the AI only judges/adjusts the cutoff and explains it.
+  // This is the whole cutoff (UI-281: the AI no longer adjusts it).
   function _perpOptimalTarget(rows) {
     var z = _perpZeroQtyAbs(rows);
     if (!z.length) return { target: 0, count: 0, amount: 0, nextUp: 0 };
@@ -7957,13 +7952,6 @@
     var lbl = $('perpOptLabel'); if (lbl) lbl.textContent = active ? 'Re-optimize' : 'Residual Optimizer';
     if (!active) { var note = $('perpOptNote'); if (note) note.hidden = true; }
   }
-  function _perpSyncOptBtn() {
-    var b = $('perpOptBtn'); if (!b) return;
-    var off = (typeof _recsummaryLevel === 'function') && _recsummaryLevel('drafting') === 'off';   // AI input → disabled + upsell when Off
-    b.classList.toggle('is-running', _perpOptRunning);
-    b.disabled = _perpOptRunning || off;
-    b.title = off ? 'Turn on AI in AI settings to optimize the residual-noise cutoff' : 'Let AI find the optimal residual-noise cutoff';
-  }
   function _perpShowOptNote(msg, withShowAll) {
     var note = $('perpOptNote'); if (!note) return;
     // The optimizer ALWAYS measures the whole snapshot, never the visible slice — a row's
@@ -7992,11 +7980,12 @@
     var note = $('perpOptNote'); if (note) note.hidden = true;
     _renderPerpGrid();
   }
-  // Residual Optimizer: apply the deterministic optimum immediately (the button
-  // always works), then let the AI confirm/adjust the cutoff and explain WHY in
-  // plain English. Degrades gracefully to the deterministic note if AI is off.
+  // Residual Optimizer: apply the natural-break cutoff and say what it hid.
+  // UI-281 (owner 2026-12-19): computed only, for every customer. It used to send
+  // the cutoff to the AI to confirm and explain, and with AI Off the button was
+  // disabled, so a customer without AI lost a tool that needs none. Asking the AI
+  // about the cutoff moves to the AI panel.
   function runResidualOptimizer() {
-    if (_perpOptRunning) return;
     var rows = _perpRows || [];
     var opt = _perpOptimalTarget(rows);
     if (!opt.count) {
@@ -8010,58 +7999,9 @@
     try { localStorage.setItem('rrv8.perpresid', '1'); localStorage.setItem('rrv8.perpresidtgt', String(_perpResidualTarget)); } catch (_) {}
     var applied = _perpResidualSet(rows, _perpResidualTarget);
     _renderPerpGrid();
-    if (_recsummaryLevel('drafting') === 'off') { _perpShowOptNote(_perpOptPlainNote(applied, opt), true); return; }
-    _perpShowOptNote(_perpOptPlainNote(applied, opt) + '  Refining…', true);
-    _perpOptRunning = true; _perpSyncOptBtn();
-    var z = _perpZeroQtyAbs(rows);
-    // The sample is the 40 SMALLEST of z, and the prompt used to hand it over as
-    // "their absolute valuations, smallest first" with a bare ellipsis. The model then
-    // characterised the whole population from it — "the largest is $0.30" — which
-    // contradicted a deterministic cutoff well above that, and it said so IN THE NOTE
-    // shown to the customer ("the figures in the deterministic pass don't line up, so
-    // confirm the sorted list"). The facts were incomplete, not the reasoning. Give it
-    // the truncation explicitly plus the real top of the range.
-    var sample = z.slice(0, 40).map(function (x) { return x.toFixed(2); }).join(', ');
-    var zMax = z.length ? z[z.length - 1] : 0;
-    var zMid = z.length ? z[Math.floor(z.length / 2)] : 0;
-    var prompt = 'You are RapidReconciler AI helping an accountant tidy an inventory as-of grid.\n'
-      + '"Residual noise" = items with ZERO on-hand quantity that still carry a small valuation — rounding dust left in the perpetual. Hiding it declutters the grid without touching material balances.\n'
-      + 'There are ' + z.length + ' such zero-quantity rows, ranging from ' + _perpMoney(z[0] || 0)
-      + ' up to ' + _perpMoney(zMax) + ', with the midpoint around ' + _perpMoney(zMid) + '.\n'
-      + (z.length > 40
-          ? 'Here are the 40 SMALLEST of those ' + z.length + ' rows. This is a TRUNCATED sample, NOT the population: do not state the largest value from it, and do not call the cutoff inconsistent because the sample stops below it. '
-          : 'Here are all of them, smallest first: ')
-      + sample + '.\n'
-      + 'A deterministic pass suggests a cutoff of ' + _perpMoney(opt.target) + ', hiding the ' + opt.count + ' smallest rows (' + _perpMoney(opt.amount) + ' total); the next row up is ' + _perpMoney(opt.nextUp) + '.\n'
-      + 'Confirm or adjust the dollar cutoff that best separates rounding dust from a balance worth reviewing. Reply with the FIRST line exactly "TARGET: <dollars>" (a number), then ONE sentence in plain accountant English on why that cutoff. No markdown, no preamble.';
-    // VLC-63 increment 2. The ternary here DID gate on the tier, and it gated
-    // silently: Off produced an empty answer, the deterministic plain note
-    // appeared, and nothing said why the AI rationale was missing. Owner ruling
-    // 2026-09-15 -- stay visible and say why.
-    //
-    // The plain note still LEADS. It is a real answer computed from the figures,
-    // not a fallback, so the reason rides after it rather than replacing it.
-    aiExplain(prompt, { feature: 'drafting' }).then(function (r) {
-      if (!r.ok) {
-        var app0 = _perpResidualSet(rows, _perpResidualTarget);
-        _perpShowOptNote(_perpOptPlainNote(app0, opt) + ' ' + r.why, true);
-        _renderPerpGrid();
-        return;
-      }
-      var txt = r.text;
-      var m = txt.match(/TARGET:\s*\$?\s*([\d.]+)/i);
-      if (m) { var t = Number(m[1]); if (isFinite(t) && t >= 0) { _perpResidualTarget = t; try { localStorage.setItem('rrv8.perpresidtgt', String(t)); } catch (_) {} } }
-      var applied2 = _perpResidualSet(rows, _perpResidualTarget);
-      var rationale = txt.replace(/^\s*TARGET:.*$/im, '').trim();
-      var lead = 'Hid ' + applied2.count.toLocaleString('en-US') + ' residual row' + (applied2.count !== 1 ? 's' : '') + ' · ' + _perpMoney(applied2.amount) + '. ';
-      _perpShowOptNote(lead + (rationale || _perpOptPlainNote(applied2, opt)), true);
-      if (rationale) RRAI.showSent($('perpOptNote'), r.prompt);   // UI-255: only when the AI's words are on screen
-      _renderPerpGrid();
-    }).catch(function () {
-      _perpShowOptNote(_perpOptPlainNote(_perpResidualSet(rows, _perpResidualTarget), opt), true);
-    }).then(function () { _perpOptRunning = false; _perpSyncOptBtn(); });
+    _perpShowOptNote(_perpOptPlainNote(applied, opt), true);
   }
-  var _perpDim = (function () { try { var v = localStorage.getItem('rrv8.perpdim'); return PERP_DIMS.some(function (x) { return x.k === v; }) ? v : 'businessUnits'; } catch (_) { return 'businessUnits'; } })();
+  var _perpDim =(function () { try { var v = localStorage.getItem('rrv8.perpdim'); return PERP_DIMS.some(function (x) { return x.k === v; }) ? v : 'businessUnits'; } catch (_) { return 'businessUnits'; } })();
   function _perpSym() { try { return (window.RRV8 && RRV8.currencySymbol) ? RRV8.currencySymbol(_perpCcy) : '$'; } catch (_) { return '$'; } }
   function _perpFmtQty(n) { var x = Number(n); return isFinite(x) ? x.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) : ''; }
   function _perpInt(v) { if (v == null || v === '') return ''; var n = Number(v); return isFinite(n) ? String(Math.trunc(n)) : String(v); }
@@ -8146,7 +8086,7 @@
         pick(bar);
       });
     }
-    // Residual Optimizer — AI picks the optimal dust cutoff.
+    // Residual Optimizer: the computed dust cutoff (UI-281).
     var ob = $('perpOptBtn');
     if (ob && !ob._wired) { ob._wired = true; ob.addEventListener('click', runResidualOptimizer); }
     // Grid view switch — flip between the kept inventory and the filtered rows so
@@ -13649,12 +13589,11 @@
       : 'I’m here to help you reconcile and clear these variances. Ask me anything about it.';
     // VLC-186: an Off PLAN cannot be turned on from this browser, so the card says who can
     // (measured live 2026-10-22: the card told a plan-Off user to "Turn AI on").
-    var _planOff = tier === 'off' && window.RRAI && RRAI.plan && RRAI.plan() === 'off';
+    // VLC-234: an administrator's Off for Ask a question names that, not "Turn AI on", which the reader cannot do.
+    // UI-281: the sentence is the gate's (aiOffWhy), the one producer for every Off fact; "Switched off. Turn AI on"
+    // named the browser switch, which the owner removed.
     var greet = {
-      // VLC-234: an administrator's Off for Ask a question names that, not "Turn AI on", which the reader cannot do.
-      off:      _planOff ? AI_NOT_IN_PLAN
-              : (window.RRAI && RRAI.featureOff && RRAI.featureOff('ask')) ? aiFeatureOffSentence('ask')
-              : 'Switched off. Turn AI on for reconciliation help.',
+      off:      aiOffWhy('ask').why,
       grounded: 'Ask me about the figures on screen.',
       scrubbed: 'I read across your sources — ask about a pattern.',
       full:     _isAnalyst

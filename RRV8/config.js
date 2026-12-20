@@ -1048,11 +1048,9 @@ window.RRTESTDATA = (function () {
 })();
 
 /*
- * RRAI — the ONE global AI-plan-tier setting, shared across every page that
- * loads config.js. This is the DEMO plan switcher: it lets a presenter flip the
- * level of AI integration live and re-run the SAME question to show how the
- * result changes per purchased tier. Four tiers, escalating by how much / how
- * identifiable the data sent to the model is:
+ * RRAI — the ONE AI level for every page that loads config.js: the purchased
+ * plan of the active database, capped by each feature's level. Four tiers,
+ * escalating by how much / how identifiable the data sent to the model is:
  *
  *   off      — AI disabled. No data leaves the page; the surface shows only the
  *              deterministic figures (visible-but-disabled / upsell state).
@@ -1063,11 +1061,12 @@ window.RRTESTDATA = (function () {
  *              fields are masked before the call (e.g. "Co 90001" → "Entity A").
  *   full     — full real data with identifiers + full generative latitude.
  *
- * Persisted to localStorage.rrv8.aiTier (one global key, not per-DB, so the
- * demo setting is consistent everywhere). setTier fires a 'rrv8:aitierchange'
- * window event so any open surface can re-run its AI read against the new tier.
+ * When the plan or a feature level arrives from ai/health and changes a level,
+ * a 'rrv8:aitierchange' window event lets any open surface re-run its AI read.
  * Each AI-using page reads RRAI.get() when building its prompt and applies the
  * matching transform (see home.html _recsummaryLevel / renderAiBriefing).
+ * Until UI-281 (2026-12-19) a dev/QA picker also set a browser choice
+ * (localStorage.rrv8.aiTier, RRAI.set); the owner removed it.
  */
 window.RRAI = (function () {
   var TIERS  = ['off', 'grounded', 'scrubbed', 'full'];
@@ -1096,10 +1095,10 @@ window.RRAI = (function () {
   //
   // The plan comes from api/v1/ai/health (maxLevel) and is kept per database in
   // sessionStorage, so it is re-read in every new tab rather than trusted from an
-  // earlier sign-in. Until it is known, get() returns the choice: VALC is the
+  // earlier sign-in. Until it is known, get() returns Full: VALC is the
   // backstop, because every explain call now declares get() as its `level` and VALC
   // refuses a level above the plan (AiController.planRefusal). When the plan arrives,
-  // the same 'rrv8:aitierchange' event the tier switch fires makes open surfaces re-run.
+  // a 'rrv8:aitierchange' event makes open surfaces re-run.
   var PLAN_KEY = 'rrv8.aiPlan';
   function dbName() {
     try { return (window.RRDB && window.RRDB.name && window.RRDB.name()) || ''; } catch (_) { return ''; }
@@ -1108,16 +1107,18 @@ window.RRAI = (function () {
     try { return JSON.parse(sessionStorage.getItem(PLAN_KEY) || '{}') || {}; } catch (_) { return {}; }
   }
   function plan(db) { return norm(plans()[db == null ? dbName() : db]); }   // null = not known yet
-  function choice() {
-    try { return norm(localStorage.getItem('rrv8.aiTier')) || 'full'; } catch (_) { return 'full'; }
-  }
+  // UI-281 (owner 2026-12-19: "We can remove the AI level picking widget"): there is no browser choice any more.
+  // The level is the plan, capped by the feature's level; the dev/QA picker that wrote rrv8.aiTier is gone, and a
+  // value a browser still holds from it is cleared below so it can never come back into force.
+  function choice() { return 'full'; }
+  try { localStorage.removeItem('rrv8.aiTier'); } catch (_) {}
   function cap(t, p) { return p && TIERS.indexOf(p) < TIERS.indexOf(t) ? p : t; }
 
   // ⚠ VLC-234 (owner ruling 2026-10-31, "Build the control"): INSIDE THE PLAN, EACH FEATURE HAS ITS OWN LEVEL, SET
   // BY THE CUSTOMER'S ADMINISTRATOR on the AI Assistant page and stored in VALC per database. Until then the page
   // saved its choices in the administrator's browser and nothing read them, so every feature ran at the plan.
   //
-  // get(feature) is the lower of the choice, the plan and that feature's level. Every AI call declares its feature
+  // get(feature) is the lower of the plan and that feature's level. Every AI call declares its feature
   // through declare() below, and VALC refuses a call above the feature's level (AiController.featureRefusal), so a
   // page that has not loaded the levels yet is stopped there rather than sending more than the administrator allows.
   // Five features, by owner ruling; FEATURE_NAMES is VALC's AiFeatureLevelService.FEATURE_NAMES, word for word.
@@ -1169,12 +1170,6 @@ window.RRAI = (function () {
     var db = '';
     try { db = (window.RRDB && window.RRDB.uuid) ? window.RRDB.uuid() : ''; } catch (_) {}
     return { feature: feature, database: db, level: get(feature) };
-  }
-  function setTier(t) {
-    t = norm(t); if (!t) return;
-    try { localStorage.setItem('rrv8.aiTier', t); } catch (_) {}
-    try { window.dispatchEvent(new CustomEvent('rrv8:aitierchange', { detail: { tier: get() } })); } catch (_) {}
-    return t;
   }
   /** Records the active database's purchased plan, and re-runs open surfaces if it changed the tier. */
   function setPlan(db, level) {
@@ -1352,7 +1347,7 @@ window.RRAI = (function () {
     },
     FEATURES: FEATURES, FEATURE_NAMES: FEATURE_NAMES, featureLevel: featureLevel, featureOff: featureOff,
     setFeatures: setFeatures, declare: declare, ready: primePlan,
-    norm: norm, get: get, set: setTier, choice: choice, plan: plan, setPlan: setPlan, primePlan: primePlan,
+    norm: norm, get: get, choice: choice, plan: plan, setPlan: setPlan, primePlan: primePlan,
     // UI-255: what was sent for each AI answer (see noteSent above).
     noteSent: noteSent, sentFor: sentFor, sentDetails: sentDetails, showSent: showSent,
     // UI-254 (owner ruling 2026-11-01, "Basic masks too"): every level below Full sends company, account, item and

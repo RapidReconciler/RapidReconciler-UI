@@ -11,15 +11,15 @@
  * Runs the SHIPPED code: RRAI sliced out of RRV8/config.js, aiExplain + aiHealth from
  * RRV8/ai-gate.js reached through Home's delegates, RRV8.aiRefusal sliced out of config.js.
  *
- *   C1  no plan known yet: get() is the browser's choice (VALC is the backstop)
- *   C2  plan below the choice: get() is the plan (Enhanced -> scrubbed, Off -> off)
- *   C3  choice below the plan: the choice wins (a user may always ask for LESS)
+ *   C1  no plan known yet: get() is Full (VALC is the backstop)
+ *   C2  the plan caps the level (Enhanced -> scrubbed, Off -> off)
+ *   C3  UI-281: an old browser choice no longer lowers the level, and is cleared
  *   C4  the plan is per database, in sessionStorage, and 'docs' reads as 'grounded'
  *   C5  setPlan re-runs open surfaces only when it changes the tier
  *   C6  primePlan asks ai/health for the active database with the Bearer token
  *   A1  aiExplain declares the level it masked with
  *   A2  an Off PLAN is its own reason with its own sentence, and nothing is sent
- *   A3  the user's own Off choice is unchanged (tier-off)
+ *   A3  UI-281: an Off that is neither plan nor feature is plain 'off' and names no switch
  *   A4  VALC's 403 sentence is shown as written
  *   A5  aiHealth's plan read feeds the cap
  *
@@ -67,7 +67,7 @@ const HOME_SRC = GATE + GLUE + html.slice(html.indexOf(H_START), html.indexOf(H_
 
 function store(init) {
   const m = Object.assign({}, init || {});
-  return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, _m: m };
+  return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; }, _m: m };
 }
 
 // The RRAI sandbox. opts: { choice, plans (db->level), db, health }
@@ -96,7 +96,11 @@ async function rraiSuite(src, label) {
   check('C1 no choice and no plan: full', rrai({}, src).R.get(), 'full');
   check('C2 Enhanced plan caps a Full choice', rrai({ choice: 'full', plans: { RapidReconciler_Prod_V8: 'scrubbed' } }, src).R.get(), 'scrubbed');
   check('C2 Off plan caps every choice', rrai({ plans: { RapidReconciler_Prod_V8: 'off' } }, src).R.get(), 'off');
-  check('C3 a Basic choice under a Full plan stays Basic', rrai({ choice: 'grounded', plans: { RapidReconciler_Prod_V8: 'full' } }, src).R.get(), 'grounded');
+  // UI-281 (owner 2026-12-19): the level picker is gone, so a browser's old rrv8.aiTier no longer lowers the level,
+  // and config.js clears it on load so it can never come back into force.
+  const old = rrai({ choice: 'grounded', plans: { RapidReconciler_Prod_V8: 'full' } }, src);
+  check('C3 an old browser choice no longer lowers a Full plan', old.R.get(), 'full');
+  check('C3 and the old rrv8.aiTier is cleared', 'rrv8.aiTier' in old.local._m, false);
   const per = rrai({ choice: 'full', db: 'Other_V8', plans: { RapidReconciler_Prod_V8: 'off' } }, src);
   check('C4 another database\'s plan does not cap this one', per.R.get(), 'full');
   per.R.setPlan('Other_V8', 'docs');
@@ -157,7 +161,9 @@ async function homeSuite() {
   check('A2 its sentence names the plan and who to ask', /not part of this RapidReconciler plan/.test(r.why) && /rrsupport@getgsi\.com/.test(r.why), true);
   check('A2 nothing is sent', h.calls.length, 0);
   r = await home({ tier: 'off', plan: 'full' }).x('p');
-  check('A3 the user\'s own Off choice is still tier-off', r.reason, 'tier-off');
+  // UI-281: there is no browser switch, so an Off that is neither the plan nor the administrator's names no switch.
+  check('A3 an Off level that is neither plan nor feature reads as plain off', r.reason, 'off');
+  check('A3 and its sentence names no switch to turn on', /turn it on|switched off/i.test(r.why), false);
   const refused = new Error('x'); refused.status = 403;
   refused.serverMessage = 'This question was built for a higher AI level than this plan (Enhanced) includes, so nothing was sent. Refresh the page and ask again.';
   r = await home({ tier: 'full', reject: refused }).x('p');
@@ -183,15 +189,20 @@ function card(tier, plan) {
   const sb = { window: { RRAI: { plan: () => plan } }, $: el, _recsummaryLevel: () => tier, _viewRole: () => 'accountant',
                _acctHasClearable: () => true };
   sb.RRAI = sb.window.RRAI;
+  sb.window.window = sb.window;
   vm.createContext(sb);
-  vm.runInContext('var AI_NOT_IN_PLAN = ' + NOT_IN_PLAN + ';\n' + CARD_SRC + '\n_setAiAsstTier();', sb);
+  // UI-281: the card's Off sentence is the gate's aiOffWhy, reached through Home's alias, so run the real gate.
+  vm.runInContext(GATE + GLUE + 'var _aiGate = RRV8.aiGate({});\nfunction aiOffWhy(f) { return _aiGate.offWhy(f); }\n' +
+                  'var AI_NOT_IN_PLAN = ' + NOT_IN_PLAN + ';\n' + CARD_SRC + '\n_setAiAsstTier();', sb);
   return el('acctAiGreeting').textContent;
 }
 function cardSuite() {
   console.log('\nassistant card (home.html)');
   check('K1 an Off plan: the card names the plan and who to ask, not a switch',
         [/not part of this RapidReconciler plan/.test(card('off', 'off')), /Turn AI on/.test(card('off', 'off'))], [true, false]);
-  check('K2 the user\'s own Off choice keeps its own sentence', card('off', 'full'), 'Switched off. Turn AI on for reconciliation help.');
+  once(html, '  function aiOffWhy(f) { return _aiGate.offWhy(f); }', 'Home aiOffWhy alias');
+  check('K2 an Off that is not the plan names no switch (UI-281)', /Turn AI on|switched off/i.test(card('off', 'full')), false);
+  check('K2 and it is the gate\'s sentence', card('off', 'full'), 'AI is off for this database.');
 }
 
 (async () => {

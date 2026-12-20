@@ -715,10 +715,6 @@
   .fp-opt-btn { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 8px; padding: 8px 14px 8px 11px; font-family: inherit; font-size: 13px; font-weight: 800; color: #fff; cursor: pointer; background: linear-gradient(140deg, #2c4a8c, #3f74e8); box-shadow: 0 1px 3px rgba(18,38,84,0.28); }
   .fp-opt-btn:hover { filter: brightness(1.08); }
   .fp-opt-btn:disabled { opacity: .7; cursor: default; }
-  .fp-opt-spark { display: inline-grid; place-items: center; }
-  .fp-opt-spark svg { width: 16px; height: 16px; color: #cdbcff; }
-  .fp-opt-btn.is-running .fp-opt-spark svg { animation: fp-twinkle 1s ease-in-out infinite; }
-  @keyframes fp-twinkle { 0%,100% { opacity:.6; transform:scale(.85);} 50% { opacity:1; transform:scale(1.12);} }
   .fp-view-switch { display: inline-flex; border: 1px solid var(--rule-strong, #cfd6e0); border-radius: 8px; overflow: hidden; }
   .fp-view-switch[hidden] { display: none; }
   .fp-view-switch button { appearance: none; border: 0; background: #fff; font-family: inherit; font-size: 12px; font-weight: 700; color: var(--text-muted); padding: 6px 13px; cursor: pointer; }
@@ -1334,16 +1330,15 @@
         <div class="asof-ai-answer" id="asof-ai-answer" hidden></div>
       </div>
     </section>
-    <!-- Residual Optimizer — AI picks the optimal dust cutoff (deterministic
-         natural-break math stays in code); the view switch lets a reviewer see the
+    <!-- Residual Optimizer — the natural-break dust cutoff, computed (no AI since
+         UI-281); the view switch lets a reviewer see the
          filtered rows; the slider drags the cutoff (rows hidden). Replaces the old
          manual "Hide residuals" budget bar. -->
     <section class="fp-opt" id="fp-opt" aria-label="Residual optimizer">
       <div class="fp-opt-title">Residual noise</div>
-      <div class="fp-opt-sub">Zero-quantity rounding dust left in the perpetual. Let AI find the cutoff to hide it from the grid — material balances are never touched.</div>
+      <div class="fp-opt-sub">Zero-quantity rounding dust left in the perpetual. Find the cutoff to hide it from the grid — material balances are never touched.</div>
       <div class="fp-opt-controls">
-        <button type="button" class="fp-opt-btn" id="fp-opt-btn" title="Let AI find the optimal residual-noise cutoff">
-          <span class="fp-opt-spark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg></span>
+        <button type="button" class="fp-opt-btn" id="fp-opt-btn" title="Find the cutoff that hides zero-quantity rounding dust">
           <span class="fp-opt-label" id="fp-opt-label">Residual Optimizer</span>
         </button>
         <div class="fp-view-switch" id="fp-view-switch" role="tablist" aria-label="Grid view" hidden>
@@ -2494,7 +2489,7 @@
   // prod, when RRAI was the demo switcher, so a real customer's As Of prompts were never
   // masked. RRAI.get() is now capped at the purchased plan (config.js), so it is the answer
   // in every mode, and the same value is declared to VALC as the call's level.
-  // VLC-234: `feature` is the call's (Ask a question for the ask box, Entry and report drafting for the optimizer),
+  // VLC-234: `feature` is the call's (Ask a question for the ask box; the optimizer's drafting call is gone, UI-281),
   // so the administrator's level for that feature caps what this page sends and how it masks.
   // UI-255 piece 2: while set, every builder on this page reads this level instead of the live one. Set only inside
   // asofKeepSample, synchronously, around a build that sends nothing.
@@ -2539,7 +2534,7 @@
   // (RRV8.dataAccessLine). Until now these prompts only TOLD the model so and sent the real values. Masked here,
   // before the call, the way Home and cardex already do ("Entity A"). Amounts and GL classes still ride.
   // VLC-234: masks at the ASK feature's level, because every prompt these builders feed goes out as 'ask' (the
-  // optimizer's 'drafting' prompt carries amounts only). With no feature, RRAI.get() is the plan, so a plan of Full
+  // optimizer's old 'drafting' prompt carried amounts only). With no feature, RRAI.get() is the plan, so a plan of Full
   // with Ask set to Enhanced sent the call as Enhanced and the real numbers with it.
   function asofScrub() { return RRAI.masks(asofEffTier('ask')); }
   // Stable generic labels for one prompt: the first key seen is "<noun> 1", and the same key keeps its label.
@@ -2897,11 +2892,10 @@ function updateLotDetailPill() {
     if (label) label.textContent = _soloCompany ? ('Co ' + _soloCompany) : 'Not resolved';
   }
   // ============================================================
-  //  Residual Optimizer — AI picks the dust cutoff; deterministic
-  //  natural-break math stays in code. Mirror of Home's Perpetual
+  //  Residual Optimizer — the natural-break dust cutoff, computed
+  //  (no AI since UI-281). Mirror of Home's Perpetual
   //  optimizer, wired to this page's residual model + grid.
   // ============================================================
-  let _fpOptRunning = false;
   // Natural break: the largest absolute gap between consecutive dust
   // amounts — where rounding dust ends and a real balance begins.
   function _fpOptimalTarget() {
@@ -2933,7 +2927,6 @@ function updateLotDetailPill() {
     const roRows = document.getElementById('fp-opt-readout-rows'); if (roRows) roRows.textContent = rows.length.toLocaleString('en-US') + ' row' + (rows.length === 1 ? '' : 's');
     const roAmt  = document.getElementById('fp-opt-readout-amt');  if (roAmt)  roAmt.textContent  = _residualMoneyText();
   }
-  function _fpSyncOptBtn() { const b = document.getElementById('fp-opt-btn'); if (!b) return; b.classList.toggle('is-running', _fpOptRunning); b.disabled = _fpOptRunning; }
   function _fpShowNote(msg, withShowAll) {
     const note = document.getElementById('fp-opt-note'); if (!note) return;
     note.innerHTML = '<span></span>' + (withShowAll ? '<button type="button" class="fp-opt-showall" id="fp-opt-showall">Show all</button>' : '');
@@ -2999,8 +2992,9 @@ function updateLotDetailPill() {
     if (opt && opt.nextUp) s += ' The next balance up is ' + fmtMoney(opt.nextUp) + ', a clear step to real inventory.';
     return s;
   }
+  // UI-281 (owner 2026-12-19): computed only. It used to send the cutoff to the AI to confirm and explain; asking
+  // the AI about the cutoff moves to the AI panel.
   function runFpOptimizer() {
-    if (_fpOptRunning) return;
     const opt = _fpOptimalTarget();
     if (!opt.count) {
       _state.hideResiduals = false; _state.residualView = 'kept'; saveHideResiduals();
@@ -3011,42 +3005,7 @@ function updateLotDetailPill() {
     _state.residualTarget = opt.target; _state.hideResiduals = true; _state.residualView = 'kept';
     saveResidualTarget(); saveHideResiduals();
     renderAll();   // recomputes _residualStats at the new target
-    // AI off (demo pill): the deterministic cutoff stands on its own — no AI refine.
-    if (asofEffTier('drafting') === 'off') { _fpShowNote(_fpPlainNote(opt), true); return; }
-    _fpShowNote(_fpPlainNote(opt) + '  Refining…', true);
-    _fpOptRunning = true; _fpSyncOptBtn();
-    const z = _residualCandAbs || [];
-    const sample = z.slice(0, 40).map(x => x.toFixed(2)).join(', ');
-    const prompt = 'You are RapidReconciler AI helping an accountant tidy an inventory as-of grid.\n'
-      + '"Residual noise" = items with ZERO on-hand quantity that still carry a small valuation — rounding dust left in the perpetual. Hiding it declutters the grid without touching material balances.\n'
-      + 'There are ' + z.length + ' such zero-quantity rows. Their absolute valuations, smallest first: ' + sample + (z.length > 40 ? ', …' : '') + '.\n'
-      + 'A deterministic pass suggests a cutoff of ' + fmtMoney(opt.target) + ', hiding the ' + opt.count + ' smallest rows; the next row up is ' + fmtMoney(opt.nextUp) + '.\n'
-      + (window.RRV8 && RRV8.dataAccessLine ? RRV8.dataAccessLine(asofEffTier('drafting')) + '\n' : '')
-      + 'Confirm or adjust the dollar cutoff that best separates rounding dust from a balance worth reviewing. Reply with the FIRST line exactly "TARGET: <dollars>" (a number), then ONE sentence in plain accountant English on why that cutoff. No markdown, no preamble.';
-    // AI-tier gate: Off sends nothing to the model — the deterministic cutoff still
-    // applies via the same handler (empty text → target unchanged, renderAll). Tier
-    // rides in the DATA ACCESS marker above, not a `level` body field. ⚠ The old
-    // parenthetical here said `level` "403s" — false; it 403s only above the client's
-    // purchased tier, and an unrecognised one 400s since VLC-65. See asofAiExplain.
-    // ?ctx= keeps the demo replay signature distinct per (surface, company, period).
-    let _optCo = '', _optPer = '';
-    try { _optCo = _ensureSolo() || ''; } catch (_) {}
-    _optPer = (_data && _data._meta && _data._meta.period) || '';
-    // UI-280: through the one AI gate, like Ask above. Any refusal falls back to the deterministic cutoff below.
-    const _asofOptAi = _asofGate
-      ? _asofGate.text(prompt, { feature: 'drafting', ctx: window.RRV8 && RRV8.aiCtx ? RRV8.aiCtx('asof', _optCo, _optPer) : '' })
-      : Promise.reject(new Error(ASOF_GATE_MISSING));
-    _asofOptAi.then(txt => {
-      const m = txt.match(/TARGET:\s*\$?\s*([\d.]+)/i);
-      if (m) { const tt = Number(m[1]); if (Number.isFinite(tt) && tt >= 0) { _state.residualTarget = tt; saveResidualTarget(); } }
-      renderAll();
-      const rationale = txt.replace(/^\s*TARGET:.*$/im, '').trim();
-      const lead = 'Hid ' + (_residualStats.count || 0).toLocaleString('en-US') + ' residual row' + ((_residualStats.count || 0) !== 1 ? 's' : '') + '. ';
-      _fpShowNote(lead + (rationale || _fpPlainNote(opt)), true);
-      // UI-255: only when the AI's words are on screen.
-      if (rationale && window.RRAI && RRAI.showSent) RRAI.showSent(document.getElementById('fp-opt-note'), prompt);
-    }).catch(() => { _fpShowNote(_fpPlainNote(opt), true); })
-      .then(() => { _fpOptRunning = false; _fpSyncOptBtn(); });
+    _fpShowNote(_fpPlainNote(opt), true);
   }
   (function wireFpOptimizer() {
     const btn = document.getElementById('fp-opt-btn');
