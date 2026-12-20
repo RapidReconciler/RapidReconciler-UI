@@ -64,7 +64,7 @@ const sidebarSrc = read('sidebar.js');
 const EXPLAINER_SRC = ['_isValcArea', '_serverDetail', '_fetchErrorText']
   .map(function (n) { return slice(sidebarSrc, '\n  function ' + n + '(', 'sidebar.js'); }).join('\n');
 const asofSrc = read('inventory-asof.html');
-const ASOF_SRC = slice(asofSrc, '\n  function asofAsk(', 'inventory-asof.html');
+const ASOF_SRC = ['asofAsk', 'asofOffAnswer', 'asofAskRun'].map(function (n) { return slice(asofSrc, '\n  function ' + n + '(', 'inventory-asof.html'); }).join('\n');
 
 const SLOW = 'The AI took longer than 30 seconds to answer, so the request was stopped. Nothing is wrong with your data. Try again; a second try usually answers.';
 function err(status, serverMessage) {

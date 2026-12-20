@@ -121,7 +121,7 @@ function loadAsof(page, tier, cfg) {
     + extractLine(page, /\n  let _asofTrendData = null;[^\n]*/, '_asofTrendData declaration') + '\n'
     + extractLine(page, /\n  const _fmtAgg = [^\n]*/, '_fmtAgg') + '\n'
     + ['formatPeriod', 'curMoney', 'asofScrub', 'asofMasker', 'asofScopeText', 'asofAggregates', 'asofFacts',
-       'asofHistoryBlock', 'asofTrendPrompt', 'asofFreeTextPrompt', 'asofTrendData', 'asofAiExplain', 'asofKeepSample', 'asofAsk']
+       'asofHistoryBlock', 'asofTrendPrompt', 'asofFreeTextPrompt', 'asofTrendData', 'asofAiExplain', 'asofKeepSample', 'asofOffAnswer', 'asofAskRun', 'asofAsk']
       .map((n) => F(n)).join('\n')
     + '\n' + F('loadAsOfPeriodHistory', 'async function ')
     + '\n' + F('loadAsOfValueBridge', 'async function ');

@@ -36,6 +36,7 @@
 <script src="ai-gate.js"></script>
 <link href="ai-docs.css" rel="stylesheet">
 <script src="ai-docs.js"></script>
+<script src="ai-context.js"></script>
 <!-- Export guard. Every .xlsx on this page is built in the browser by SheetJS;
      the build and the serialise both allocate, and when one throws the exception
      escapes the click handler - no file, no message, the button just stops. This
@@ -12303,16 +12304,25 @@
     // say why, so the question now goes through and aiExplain answers with the
     // reason instead of the page swallowing the click. Removed rather than moved:
     // the tier decision belongs in one place.
-    var d = _acctData || _briefData();
-    var solo = _ensureAnalystSolo((d && d.companies) || []);
-    var soloCo = ((d && d.companies) || []).filter(function (c) { return String(c.co) === String(solo); })[0] || null;
-    var ccy = (soloCo && soloCo.ccy) || ((d && d.currencies && d.currencies[0]) || '');
     _acctAsking = true;
     var band = $('acctAnsBand'); if (band) band.hidden = false;
     var qEl = $('acctAnsQ'); if (qEl) { qEl.textContent = q; qEl.hidden = false; }
     _askTaken(presetQ, input);
     if (ans) ans.textContent = 'Thinking…';
     _aiRenderDocStrip(ans && ans.parentNode, [], 'acctDocStrip');
+    _analystAskRun(q, focusPeriod).then(function (r) {
+      if (ans) ans.textContent = r.ok ? r.text : r.why;
+      if (ans && r.ok && r.prompt) RRAI.showSent(ans, r.prompt);   // UI-255
+      _acctAsking = false;
+    });
+  }
+  // UI-282: the analyst's question with no DOM, shared by the Ask box above and the AI panel (ai-context.js). Resolves
+  // { ok, text, slugs, prompt } or { ok: false, why }; never rejects.
+  function _analystAskRun(q, focusPeriod) {
+    var d = _acctData || _briefData();
+    var solo = _ensureAnalystSolo((d && d.companies) || []);
+    var soloCo = ((d && d.companies) || []).filter(function (c) { return String(c.co) === String(solo); })[0] || null;
+    var ccy = (soloCo && soloCo.ccy) || ((d && d.currencies && d.currencies[0]) || '');
     // Route cardex questions (or any question asked from the Cardex tab) to the cardex
     // playbook + live cardex figures; everything else uses the transaction-variance grounding.
     // A question naming a cardex-only HEADER routes here too (UI-73): "what is Tx"
@@ -12334,10 +12344,13 @@
     // written once. The earlier `if (_recsummaryLevel() === 'off') return;` above
     // left the panel showing whatever it last held, which is the silent-refusal
     // shape the owner overruled.
-    aiExplain(prompt, { feature: 'ask' }).then(function (r) {
-      if (ans) ans.textContent = r.ok ? (r.text || 'No answer came back — try rephrasing.') : r.why;
-      if (ans && r.ok) RRAI.showSent(ans, r.prompt);   // UI-255
-      _acctAsking = false;
+    return aiExplain(prompt, { feature: 'ask' }).then(function (r) {
+      if (!r.ok) return { ok: false, why: r.why };
+      return r.text ? { ok: true, text: r.text, slugs: [], prompt: r.prompt }
+                    : { ok: true, text: 'No answer came back — try rephrasing.', slugs: [], prompt: '' };
+    }, function (e) {
+      console.error('[analyst-ask] the question failed to send:', e);
+      return { ok: false, why: 'Could not reach AI just now. Try again in a moment.' };
     });
   }
   // Recommendation-led render. Deterministic lead shows instantly; the AI why/how
@@ -16099,8 +16112,6 @@
       if (ans) ans.textContent = aiOffWhy('ask').why;
       return;
     }
-    _acctLastAsk = { q: q, trend: wantTrend || false };   // remember (with metric) for re-run on a tier flip
-    var scrub = RRAI.masks(tier);
     _acctAsking = true;
     if (btn) { btn.disabled = true; btn.textContent = '…'; }
     var band = $('acctAnsBand'); if (band) band.hidden = false;
@@ -16108,6 +16119,44 @@
     _askTaken(presetQ, input);
     if (ans) ans.textContent = 'Thinking…';
     _aiRenderDocStrip(ans && ans.parentNode, [], 'acctDocStrip');   // clear any prior answer's links
+    _acctAskRun(q, wantTrend).then(function (r) {
+      if (ans) ans.textContent = r.ok ? r.text : r.why;
+      if (ans && r.ok && r.prompt) RRAI.showSent(ans, r.prompt);   // UI-255
+      _aiRenderDocStrip(ans && ans.parentNode, r.ok ? r.slugs : [], 'acctDocStrip');
+    }).then(function () {
+      _acctAsking = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Ask'; }
+    });
+  }
+  // UI-282: Home's page context for the AI panel (ai-context.js). One producer for the three views: the accountant and
+  // the analyst ask through the same builders as the Ask box; the admin view has no builder, so it takes the default
+  // path under the admin feature (plan decision 8). Reading the context changes nothing: the company is the one the
+  // one-company sub-views already chose, never chosen here.
+  if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.register({
+    page: 'home',
+    context: function () {
+      var role = _viewRole(), sv = _curSubView() || '';
+      var one = role === 'accountant' && (sv === 'account' || sv === 'perpetual' || sv === 'audit');
+      return { view: role, tab: sv, period: _briefScope().period || '', company: (one && _acctGlScopeCo != null) ? String(_acctGlScopeCo) : '' };
+    },
+    ask: function (q) {
+      var role = _viewRole();
+      if (role === 'analyst') return _analystAskRun(q);
+      if (role === 'accountant') return _acctAskRun(q);
+      return null;
+    },
+    feature: function () { return _viewRole() === 'admin' ? 'admin' : 'ask'; }
+  });
+  // UI-282: the accountant's question, built and asked with no DOM, so the AI panel (RRV8.aiContext, ai-context.js)
+  // and the Ask box above send the same facts. Resolves { ok, text, slugs, prompt } or { ok: false, why }; never
+  // rejects. The off check repeats askAcct's because the panel calls this directly.
+  function _acctAskRun(q, wantTrend) {
+    var d = _acctData;
+    if (!d) return Promise.resolve({ ok: false, why: 'The reconciliation figures have not loaded yet. Try again in a moment.' });
+    var tier = _recsummaryLevel('ask');
+    if (tier === 'off') return Promise.resolve({ ok: false, why: aiOffWhy('ask').why });
+    _acctLastAsk = { q: q, trend: wantTrend || false };   // remember (with metric) for re-run on a tier flip
+    var scrub = RRAI.masks(tier);
     var sc = _briefScope();
     // Conversation continuity — carry ONE prior turn so a follow-up ("where did the
     // carry forward come from") stays bound to the same company/figures. Guarded by a
@@ -16139,7 +16188,7 @@
     var _txvP = (tier === 'full' || tier === 'scrubbed')
       ? _acctTxvRows().then(null, function () { return null; })
       : Promise.resolve(undefined);
-    _txvP.then(function (txvRows) {
+    return _txvP.then(function (txvRows) {
     if (txvRows !== undefined) {
       var _tl;
       try { _tl = _acctTxvFactLines(txvRows, d.companies, d.viewedPeriod || sc.period, scrub, _acctPeriodsOf); }
@@ -16197,21 +16246,15 @@
     // generic "could not reach" that was wrong for two of them.
     return aiExplain(prompt, { feature: 'ask' });
     }).then(function (r) {
-      if (!r.ok) {
-        if (ans) ans.textContent = r.why;
-        _aiRenderDocStrip(ans && ans.parentNode, [], 'acctDocStrip');
-        _acctAsking = false;
-        return;
-      }
+      if (!r.ok) return { ok: false, why: r.why };
       var doc = _aiExtractDocs(r.text);   // pull + strip the @@DOCS@@ line first
       var txt = _acctRunAiAction(doc.text);   // execute + strip any @@ACTION ...@@ directive
-      if (ans) ans.textContent = txt || 'No answer came back — try rephrasing.';
-      if (ans && txt) RRAI.showSent(ans, r.prompt);   // UI-255
-      if (txt) _acctConvo = { sig: _sig, q: q, a: txt };   // remember this turn so the next question can be a follow-up
-      _aiRenderDocStrip(ans && ans.parentNode, txt ? doc.slugs : [], 'acctDocStrip');
-    }).then(function () {
-      _acctAsking = false;
-      if (btn) { btn.disabled = false; btn.textContent = 'Ask'; }
+      if (!txt) return { ok: true, text: 'No answer came back — try rephrasing.', slugs: [], prompt: '' };
+      _acctConvo = { sig: _sig, q: q, a: txt };   // remember this turn so the next question can be a follow-up
+      return { ok: true, text: txt, slugs: doc.slugs, prompt: r.prompt };
+    }, function (e) {
+      console.error('[acct-ask] the question failed to build or send:', e);
+      return { ok: false, why: 'Could not reach AI just now. Try again in a moment.' };
     });
   }
   // Auto-analysis on a fresh single-company drill (clicking the Out-of-balance
