@@ -18,6 +18,7 @@
 
    - data-help-src   : doc URL, may include a #topic hash.
    - data-help-title : panel title bar text.
+   - data-help-trigger="ai" (on <body>): no "?" circle; the V8 AI panel shows the doc instead (UI-285).
 
    The iframe src gets ?embed=1 inserted before any #hash so the
    embedded doc renders content-only (doc-chrome.js honors embed).
@@ -229,8 +230,11 @@
       activeBand = null; paintBandPills();
     }
 
-    // Standard trigger: inject the "?" circle into the header next to Home.
-    if (bodySrc || wantsGloss) {
+    // Standard trigger: inject the "?" circle into the header next to Home. UI-285: a page whose help is reached only
+    // through the V8 AI panel (<body data-help-trigger="ai">: RRV8/ai-context.js shows the doc for "What does this
+    // page do?") gets no circle; its data-help-src still names the doc.
+    var aiOnly = document.body.getAttribute('data-help-trigger') === 'ai';
+    if ((bodySrc || wantsGloss) && !aiOnly) {
       var btnTitle = document.body.getAttribute('data-help-title')
                   || (bodySrc ? 'How this works' : 'Terms on this page');
       helpBtn = document.createElement('button');

@@ -6,7 +6,8 @@
  * it, so the panel's context line, suggestions and answers come from the registry it ships with. The help drawer's
  * side of "one panel at a time" is sliced out of Tools/help-sidebar.js and run with its page stubbed.
  *
- *   L1  placement: into [data-ai-host] when the page has one; otherwise floating, and above a floating help "?"
+ *   L1  placement: the bottom-right corner on every page, a [data-ai-host] bar or not (UI-285); a help "?" floating in
+ *       that corner moves above it
  *   L2  opening: announces itself, reflows the page, shows the page, company and period, and the suggestions
  *   L3  one panel at a time: help opening closes it; Escape and the launcher close it
  *   L4  a question: echoed, "Thinking…", then the answer with its doc links and "What was sent"; a refusal shows its
@@ -14,12 +15,16 @@
  *   L5  UI-284: a typed question empties the box once it is asked (DAC-94, owner 2026-11-05: "the AI assistant
  *       question never clears"; test-ask-box-clears.js held this for the retired Ask boxes), and a [data-ai-open]
  *       tile (Home's entry modals) gets the launcher's icon and opens the panel
+ *   L6  UI-285 (owner 2026-12-20, "Not all suggested questions need to call AI"): on a page that names its help doc,
+ *       "What does this page do?" is a suggestion whose answer is that doc in the panel (the view the "?" opened),
+ *       with no AI call; on a page with no doc the same question still goes to AI (the control)
  *   H1  help announces itself on both ways it opens, and closes when the AI panel opens
- *   P1  every V8 page loads the launcher and the registry; Home and In Transit host it in the bottom bar and no
+ *   P1  every V8 page loads the launcher and the registry; none hosts it in a bar (UI-285); Home and In Transit no
  *       longer carry the RR University pill
  *
- * MUTATION CONTROLS: the launcher ignoring [data-ai-host] must turn L1 red; dropping its side-panel listener must turn
- * L3 red; help's openSrc not announcing must turn H1 red; the panel keeping a typed question must turn L5 red.
+ * MUTATION CONTROLS: the launcher joining a [data-ai-host] bar, or leaving a floating "?" in its corner, must turn L1 red; dropping its side-panel listener must turn
+ * L3 red; help's openSrc not announcing must turn H1 red; the panel keeping a typed question must turn L5 red;
+ * ai-context.js sending the help question to AI again must turn L6 red.
  */
 'use strict';
 const fs = require('fs');
@@ -67,7 +72,7 @@ function makeDom() {
   html.appendChild(body);
   const document = {
     readyState: 'complete', title: 'Users — RapidReconciler', documentElement: html, body,
-    createElement: (t) => new Node(t), querySelector: (s) => html.querySelector(s), querySelectorAll: (s) => html.querySelectorAll(s),
+    createElement: (t) => new Node(t), createTextNode: (t) => { const n = new Node('#text'); n._text = String(t); return n; }, querySelector: (s) => html.querySelector(s), querySelectorAll: (s) => html.querySelectorAll(s),
     getElementById: (id) => html.querySelectorAll('*').find ? null : null,
     addEventListener: on(listeners.document),
   };
@@ -82,9 +87,11 @@ function makeDom() {
 function boot(opts) {
   opts = opts || {};
   const d = makeDom();
+  // A page that still names a bar with [data-ai-host] (Home's and In Transit's did until UI-285): the launcher ignores it.
   if (opts.host) { const bar = new d.Node('div'); bar.setAttribute('data-ai-host', ''); d.body.appendChild(bar); d.bar = bar; }
   if (opts.tile) { const tl = new d.Node('button'); tl.setAttribute('data-ai-open', ''); d.body.appendChild(tl); d.tile = tl; }
-  if (opts.floatingHelp) { const h = new d.Node('button'); h.className = 'topbar-help'; h.style.position = 'fixed'; d.body.appendChild(h); }
+  if (opts.helpDoc) { d.body.setAttribute('data-help-src', opts.helpDoc[0]); d.body.setAttribute('data-help-title', opts.helpDoc[1]); }
+  if (opts.floatingHelp) { const h = new d.Node('button'); h.className = 'topbar-help'; h.style.position = 'fixed'; h.style.bottom = '22px'; d.body.appendChild(h); d.help = h; }
   const sent = [], strips = [], timers = [];
   const sb = {
     document: d.document, location: { pathname: '/RRV8/' + (opts.file || 'admin-users.html') },
@@ -120,11 +127,13 @@ async function run(srcs) {
   { const a = boot({ host: true, launcher: srcs.launcher });
     const b = boot({ launcher: srcs.launcher });
     const c = boot({ floatingHelp: true, launcher: srcs.launcher });
-    check('L1', 'into the page\'s bar when it has one; otherwise floating, above a floating help "?"',
-      a.btn && a.btn.parentNode === a.d.bar && !a.btn.classList.contains('is-float')
-      && b.btn && b.btn.parentNode === b.d.body && b.btn.classList.contains('is-float') && b.d.body.classList.contains('has-ai-float') && !b.btn.classList.contains('is-above-help')
-      && c.btn.classList.contains('is-above-help'),
-      JSON.stringify({ a: a.btn && a.btn.parentNode && a.btn.parentNode.attrs, b: b.btn && b.btn.className, c: c.btn && c.btn.className })); }
+    // UI-285 (owner 2026-12-20: "right justified and in the same place on all the screens"): the corner on every page,
+    // a [data-ai-host] bar or not; a help "?" floating in that corner steps up above it.
+    const corner = (x) => x.btn && x.btn.parentNode === x.d.body && x.btn.classList.contains('is-float') && x.d.body.classList.contains('has-ai-float');
+    check('L1', 'floating in the bottom-right corner on every page, a bar or not; a floating help "?" moves above it',
+      corner(a) && corner(b) && corner(c) && a.btn.parentNode !== a.d.bar
+      && c.d.help.style.bottom === '80px' && c.d.help.classList.contains('is-above-ai'),
+      JSON.stringify({ a: a.btn && a.btn.className, b: b.btn && b.btn.className, c: c.btn && c.btn.className, help: c.d.help.style.bottom })); }
 
   const producer = {
     page: 'home', context: () => ({ company: '90001', period: 'Nov 2026' }),
@@ -185,6 +194,27 @@ async function run(srcs) {
       cleared && tile.innerHTML === t.L.ICON && t.L.isOpen(),
       JSON.stringify({ value: input.value, turns: turns.length, icon: tile.innerHTML === t.L.ICON, open: t.L.isOpen() })); }
 
+  // L6
+  { let asked = 0;
+    const counting = Object.assign({}, producer, { ask: (q) => { asked++; return producer.ask(q); } });
+    const DOC = '../RRUniversity/administrator-start-here.html#data';
+    const t = boot({ file: 'admin-data-refresh.html', producer: counting, helpDoc: [DOC, 'Data refresh'], launcher: srcs.launcher, context: srcs.context });
+    t.btn.dispatch('click');
+    const chip = t.drawer.querySelectorAll('.ai-drawer-chip').find((c) => c.textContent === 'What does this page do?');
+    if (chip) chip.dispatch('click');
+    await tick();
+    const a = t.drawer.querySelector('.ai-drawer-a');
+    const frame = a && a.querySelector('iframe'), link = a && a.querySelector('a');
+    const helpAsked = asked;
+    // The control: the same question on a page with no help doc goes to the page's AI.
+    const u = boot({ file: 'admin-data-refresh.html', producer: counting, launcher: srcs.launcher, context: srcs.context });
+    await u.L.ask('What does this page do?');
+    check('L6', '"What does this page do?" shows the page\'s help doc in the panel with no AI call; with no doc it asks AI',
+      !!chip && helpAsked === 0 && t.sent.length === 0 && a.classList.contains('is-help')
+      && frame && frame.getAttribute('src') === '../RRUniversity/administrator-start-here.html?embed=1#data'
+      && link && link.getAttribute('href') === DOC && link.getAttribute('target') === '_blank' && asked === 1,
+      JSON.stringify({ chip: !!chip, helpAsked, sent: t.sent, cls: a && a.className, src: frame && frame.getAttribute('src'), asked })); }
+
   // H1: help-sidebar's half, sliced out and run with its page stubbed.
   { const help = srcs.help;
     const pick = (start, end) => { const i = help.indexOf(start); const j = help.indexOf(end, i); if (i < 0 || j < 0) { console.log('HARNESS BROKEN: help-sidebar.js anchor ' + start); process.exit(1); } return help.slice(i, j + end.length); };
@@ -218,10 +248,11 @@ function pages() {
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.html'));
   const missing = files.filter((f) => { const s = read('RRV8/' + f); return !/<script defer src="ai-launcher\.js"><\/script>/.test(s) || !/<script src="ai-context\.js"><\/script>/.test(s) || !/<link href="ai-launcher\.css" rel="stylesheet">/.test(s); });
   const strip = (f) => read('RRV8/' + f).replace(/<!--[\s\S]*?-->/g, '');
-  const hosts = ['home.html', 'transit.html'].filter((f) => /id="homeActions"[^>]*data-ai-host/.test(strip(f)));
+  // UI-285: no page names a host any more, so the launcher sits in the same corner everywhere.
+  const hosts = files.filter((f) => /data-ai-host/.test(strip(f)));
   const uni = ['home.html', 'transit.html'].filter((f) => /id="haUni"|id="haHelp"|RRFrame\.wireUniSearch/.test(strip(f)));
-  check('P1', 'every V8 page loads the launcher and the registry; Home and In Transit host it; no University pill',
-    files.length >= 21 && !missing.length && hosts.length === 2 && !uni.length && !/wireUniSearch/.test(read('RRV8/home-frame.js')),
+  check('P1', 'every V8 page loads the launcher and the registry; none hosts it in a bar; no University pill',
+    files.length >= 21 && !missing.length && !hosts.length && !uni.length && !/wireUniSearch/.test(read('RRV8/home-frame.js')),
     JSON.stringify({ files: files.length, missing, hosts, uni }));
 }
 
@@ -231,16 +262,18 @@ function mutate(src, from, to, what) {
 }
 
 (async () => {
-  const base = { launcher: LAUNCHER, help: HELP };
+  const base = { launcher: LAUNCHER, help: HELP, context: CONTEXT };
   console.log('ai-launcher.js, its panel, and the help drawer\'s side');
   await run(base);
   pages();
   const shipped = failures;
   const arms = [
-    ['the launcher ignores [data-ai-host]', 'L1', Object.assign({}, base, { launcher: mutate(LAUNCHER, "var host = document.querySelector('[data-ai-host]');", 'var host = null;', 'host') })],
+    ['the help "?" stays in the launcher\'s corner', 'L1', Object.assign({}, base, { launcher: mutate(LAUNCHER, "      helpFloat.style.bottom = '80px';\n", '', 'help step-up') })],
+    ['the launcher joins a [data-ai-host] bar again', 'L1', Object.assign({}, base, { launcher: mutate(LAUNCHER, "  function place() {\n", "  function place() {\n    var host = document.querySelector('[data-ai-host]');\n    if (host) { host.appendChild(btn); return; }\n", 'host') })],
     ['the launcher drops its side-panel listener', 'L3', Object.assign({}, base, { launcher: mutate(LAUNCHER, "window.addEventListener('rrv8:sidepanel', function (e) { if (e.detail && e.detail.panel !== 'ai') close(); });", '', 'listener') })],
     ['help\'s openSrc stops announcing', 'H1', Object.assign({}, base, { help: mutate(HELP, "    function openSrc(src, title, band) {\n      announce();", '    function openSrc(src, title, band) {', 'help announce') })],
   ];
+  arms.push(['ai-context.js sends the help question to AI again', 'L6', Object.assign({}, base, { context: mutate(CONTEXT, "    if (help) return Promise.resolve({ ok: true, text: '', slugs: [], prompt: '', help: help });\n", '', 'help answer') })]);
   arms.push(['the panel keeps a typed question in the box', 'L5', Object.assign({}, base, { launcher: mutate(LAUNCHER, "      input.value = '';\n", '', 'clear') })]);
   let armFail = 0;
   for (const [name, want, srcs] of arms) {

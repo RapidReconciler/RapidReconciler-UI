@@ -5,9 +5,9 @@
  * panel that already knows the page: it reads RRV8.aiContext (ai-context.js) for where the reader is, the suggested
  * questions and how a question is answered. The panel never builds a prompt itself.
  *
- * PLACEMENT. A page that has a control bar names it with [data-ai-host] (Home's and In Transit's bottom bar) and the
- * launcher joins it at the end. Every other page gets it floating in the bottom-right corner; when the help "?" floats
- * there too (a page with no header), the launcher sits above it.
+ * PLACEMENT. The bottom-right corner of every page, Home and In Transit included (UI-285, owner 2026-12-20: "right
+ * justified and in the same place on all the screens"; Home's and In Transit's bottom bar hosted it until then). When
+ * the help "?" floats in that corner too (a page with no header), the "?" moves above the launcher.
  *
  * ONE PANEL AT A TIME (owner 2026-12-19). The help drawer (Tools/help-sidebar.js) and this panel share the right
  * edge: opening either dispatches `rrv8:sidepanel` with its name, and each closes when the other opens.
@@ -89,6 +89,31 @@
     if (btn) btn.setAttribute('aria-expanded', 'false');
   }
 
+  // UI-285: an answer that is the page's help doc (ai-context.js, "What does this page do?"): the same view the help
+  // "?" opened (the doc with ?embed=1 before its #section, help-sidebar.js embedSrc), no AI call, and a line saying
+  // where it came from with the doc in a new tab.
+  function embedSrc(src) {
+    var i = src.indexOf('#'), hash = i >= 0 ? src.slice(i) : '', base = i >= 0 ? src.slice(0, i) : src;
+    return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'embed=1' + hash;
+  }
+  function renderHelp(aEl, help) {
+    aEl.classList.add('is-help');
+    aEl.textContent = '';
+    var frame = el('iframe', 'ai-drawer-help');
+    frame.setAttribute('title', help.title);
+    frame.setAttribute('src', embedSrc(help.src));
+    var foot = el('div', 'ai-drawer-help-foot');
+    foot.appendChild(document.createTextNode('From this page’s help · '));
+    var a = el('a');
+    a.setAttribute('href', help.src);
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener');
+    a.textContent = 'Open in a new tab ↗';
+    foot.appendChild(a);
+    aEl.appendChild(frame);
+    aEl.appendChild(foot);
+  }
+
   // One question: echo it, show that the answer is coming, then the answer or the reason there is none. A doc the
   // answer cites becomes a "Learn more" link (ai-docs.js) and the prompt it sent sits under "What was sent" (RRAI).
   function ask(question) {
@@ -108,6 +133,7 @@
     item.scrollIntoView && item.scrollIntoView({ block: 'end', behavior: 'smooth' });
     return window.RRV8.aiContext.ask(q).then(function (r) {
       aEl.classList.remove('is-thinking');
+      if (r.ok && r.help) { renderHelp(aEl, r.help); return r; }
       aEl.classList.toggle('is-why', !r.ok);
       aEl.textContent = r.ok ? r.text : r.why;
       if (r.ok && r.slugs && r.slugs.length && window.RRV8.aiDocs && window.RRV8.aiDocs.renderStrip) {
@@ -173,13 +199,15 @@
   }
 
   function place() {
-    var host = document.querySelector('[data-ai-host]');
-    if (host) { host.appendChild(btn); return; }
     btn.classList.add('is-float');
     document.body.classList.add('has-ai-float');
-    // A help "?" floating in the same corner (help-sidebar.js, pages with no header): sit above it.
+    // The corner is the launcher's on every page (UI-285). A help "?" floating there too (help-sidebar.js, a page
+    // with no header) steps up above it.
     var helpFloat = document.querySelector('.topbar-help');
-    if (helpFloat && helpFloat.style.position === 'fixed') btn.classList.add('is-above-help');
+    if (helpFloat && helpFloat.style.position === 'fixed') {
+      helpFloat.style.bottom = '80px';
+      helpFloat.classList.add('is-above-ai');
+    }
     document.body.appendChild(btn);
   }
 

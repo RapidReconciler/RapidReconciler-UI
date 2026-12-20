@@ -20,7 +20,7 @@
  *   D4  nothing to do: "Checking..." while a dot is unknown, then "Nothing needs you today."
  *   D5  an instance-health chip that needs the administrator is listed
  *   B1  a folded band's pill counts its needs and its line names the first; a clear band says so and what it holds
- *   H1  every band head has a Help pill, outside the fold button, naming one section that exists in its doc
+ *   H1  no band head carries a Help pill (UI-285: the AI panel's suggestions replace them)
  *   B2  a band opens and closes, and the open set survives a repaint (this browser only)
  *   C1  the Contacts dot is to-do and names what is missing; complete contacts are ok
  *   C2  Save sends all four fields (blank as ''), refuses a malformed address before any request
@@ -213,20 +213,12 @@ async function main() {
     const dotsInHead = ['licenseDot', 'teamDot', 'activityDot', 'tsDot', 'contactsDot'].filter(id => !h.byId(id).closest('.adm-band-head'));
     check('M1 each band\'s dot is in its head', dotsInHead.length === 0, dotsInHead.join(', '));
     check('M1 the AI ask pills and the Explain answer panel are gone', !/admin-ask-pill|id="adminAskBar"|id="adminAnsPanel"/.test(MARKUP));
-    // H1: every band head has a Help pill naming a section that exists in the doc it opens. The ids are read out of
-    // the doc, so a renamed heading fails here instead of opening the guide at its index.
-    const helps = h.root.querySelectorAll('#adminGrid .adm-band').map(b => {
-      const p = b.querySelector('.adm-band-head .band-help');
-      return { band: b.id, src: p && p.getAttribute('data-help-src'), inToggle: !!(p && p.closest('.adm-band-toggle')) };
-    });
-    check('H1 every band head has a Help pill, outside its fold button', helps.every(x => x.src && !x.inToggle), JSON.stringify(helps));
-    const bad = helps.filter(x => {
-      const m = /^\.\.\/(RRUniversity\/[\w-]+\.html)#([\w-]+)$/.exec(x.src || ''); if (!m) return true;
-      // Scripts stripped: the doc's showView comment quotes <h2 id="sh-activity-log"> as an example.
-      const doc = fs.readFileSync(path.join(ROOT, m[1]), 'utf8').replace(/<script\b[\s\S]*?<\/script>/g, '');
-      return (doc.match(new RegExp('id="' + m[2] + '"', 'g')) || []).length !== 1;
-    });
-    check('H1 each Help pill names exactly one section of its doc', bad.length === 0, JSON.stringify(bad));
+    // H1: UI-285 (owner 2026-12-20, AI panel screenshot): "The suggestions are appropriate for this panel. This means
+    // we can remove the help pills from the bands." No band head carries a Help pill; every band is still found, so a
+    // zero is not a missing grid.
+    const admBands = h.root.querySelectorAll('#adminGrid .adm-band');
+    const withHelp = admBands.filter(b => b.querySelector('.band-help')).map(b => b.id);
+    check('H1 the five bands carry no Help pill (UI-285)', admBands.length === 5 && withHelp.length === 0, JSON.stringify({ bands: admBands.length, withHelp }));
   }
 
   // D1 D2 D3 ------------------------------------------------------------------
