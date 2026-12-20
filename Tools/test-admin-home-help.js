@@ -33,7 +33,7 @@
  *
  * BLIND SPOTS, named: the cascade skips @media / @keyframes blocks and :has() / :hover selectors, and models
  * #haMod as body > #homeActions > #haMod with no `hidden` attribute (renderModulePill() clears it). It does not
- * paint the page; the live headless check covers that. P6's prompt half reads askAdmin's source, because the
+ * paint the page; the live headless check covers that. P6's prompt half reads _adminAskPrompt's source, because the
  * function needs a live DOM and VALC to run.
  */
 'use strict';
@@ -62,8 +62,8 @@ function between(hay, start, end, label) {
 const TERMS_SRC = ['GLOSSARY', 'ACCT_TERMS', 'ADMIN_TERMS']
   .map((k) => between(config, 'window.RRV8.' + k + ' = [', "].join('\\n');", k)).join('\n');
 const GLOSS_FN = between(sidebar, '  function glossaryHtml(', '\n  function init() {', 'glossaryHtml').replace(/\n  function init\(\) \{$/, '');
-// VLC-234: askAdmin's call now names its feature (Administrator assistant).
-const ADMIN_Q = between(home, "    var grounding = (window.RRV8 && window.RRV8.ADMIN_GROUNDING)", "    aiExplain(prompt, { feature: 'admin' })", 'askAdmin prompt');
+// VLC-234: the admin question's call names its feature (Administrator assistant); UI-284 moved it to the AI panel.
+const ADMIN_Q = between(home, "    var grounding = (window.RRV8 && window.RRV8.ADMIN_GROUNDING)", "aiExplain(prompt, { feature: 'admin' })", '_adminAskPrompt');
 const VIEW_ADMIN = between(home, '<div class="view" id="view-admin" hidden>', '<div class="lane-summary" id="adminSummary" hidden>', 'view-admin');
 const FRESH_FN = between(home, '  function _dataFreshness() {', '\n  }', '_dataFreshness');
 const PLAN_LABELS = between(home, '  var AI_PLAN_LABEL = {', '};', 'AI_PLAN_LABEL');

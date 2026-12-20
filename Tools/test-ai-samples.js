@@ -52,7 +52,7 @@ function slice(src, start, end, what) {
 const RRAI_SRC = slice(config, 'window.RRAI = (function () {', "    label: function (t) { return LABELS[norm(t) || 'full']; }\n  };\n})();", 'RRAI')
   + "    label: function (t) { return LABELS[norm(t) || 'full']; }\n  };\n})();";
 const OBS_SRC = slice(config, '// UI-255: the ONE place every AI call passes.', '\n})();', 'observer') + '\n})();';
-const OE_SRC = slice(home, '  function _oeAiPrompt(e, tier) {', '\n  function _oeAiSummary(e) {', '_oeAiPrompt');
+const OE_SRC = slice(home, '  function _oeAiPrompt(e, tier) {', '\n  var _oeAiEntry = null;', '_oeAiPrompt');
 const ADM_SRC = slice(home, '  function _adminAskPrompt(q, tier) {', '\n  function _adminAskSend(', '_adminAskPrompt');
 const CX_SRC = slice(cardex, '  function _cxPrompt(a, tier){', '\n  function _cxInvestigateSend(', '_cxPrompt');
 const ASOF_SRC = slice(asof, '  let _asofSampleTier = null;', '\n  function asofAggregates() {', 'asofEffTier')

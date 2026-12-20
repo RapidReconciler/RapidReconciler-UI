@@ -524,6 +524,47 @@ No page calls the AI on load any more; each read is a suggested question in the 
 | RR University: Full Perpetual Details, "Asking RapidReconciler AI" | "The RapidReconciler AI card answers questions about the figures on this page." + the three card controls | how perpetual is calculated, in prose; then "The RapidReconciler AI button at the bottom right opens a panel beside the grid…", its two questions, and "Type any other question in the panel and press Enter." |
 | Same guide, Residual noise | "The card on the right sets these rows aside" | "The Residual noise strip at the top of the page sets these rows aside" |
 
+### Step 5b (UI-284): Home and In Transit
+
+Home and In Transit no longer call the AI on load or on a drill. The assistant card, its Ask box and answer band,
+the worklist AI reads, the analyst's AI day lead, the admin Explain buttons and answer panel, and both entry
+modals' AI strips are gone; each read is a suggested question in the panel.
+
+| Where | Old text | New text |
+|---|---|---|
+| Home and In Transit top row | assistant card ("RR Accounting Assistant" / "RR Analyst Assistant", plan status, greeting, "Ask a question…" box) and the answer band below it | removed; the period chart spans the row (In Transit hides the row on Orders and Excluded Orders, which have no chart) |
+| Home accountant worklist cards | the AI read typed into each card, with a sparkle and a "Recommended:" line | the computed line only ("$X out of balance, N% of the $Y GL balance…"), no sparkle |
+| Panel suggestion, Home accountant, a company out of balance and none drilled | none | "What's the next step for Company N?" (the largest out of balance) |
+| Panel suggestion, Home accountant, drilled into a company's accounts | ran on its own into the answer band, headed "Analysis — Co N · <name>" | "Why is Company N out of balance?" |
+| Panel suggestion, Home accountant, any state | none | "What should I check before closing the period?" |
+| Panel answer, a company analysis or next step with AI off | none | the computed lead, then the gate's Off sentence |
+| Panel answer, a company not in scope | none | "Company N is not in the companies you are working." |
+| Panel answer, figures not loaded | none | "The reconciliation figures have not loaded yet. Try again in a moment." |
+| Home analyst day brief eyebrow | "✦ RapidReconciler AI" (AI on) / "RapidReconciler" (off) | "RapidReconciler" always |
+| Home analyst day brief lead | the AI's rewrite, or the computed lead plus "AI is off for this database — this line is computed from…" | the computed lead only |
+| In Transit day brief | "✦ RapidReconciler AI · Here's your day" and the AI's rewrite | "RapidReconciler · Here's your day" and the computed lead only |
+| Panel suggestions, analyst (Home and In Transit) | none | "What should I start with today?", then "Which transaction variance should I work first?" (Home) / "Which orders should I look at first?" (In Transit) |
+| Panel answer, day read not loaded | none | "Your accuracy checks have not loaded yet. Try again in a moment." (Home) / "Your In Transit checks have not loaded yet. Try again in a moment." |
+| Panel suggestion, In Transit accountant | none | "What makes up Company N's out of balance?" |
+| Home admin, Here's your day rows | "Explain" button on each row (AI plans only) and the answer panel under the list | removed; "Open" stays |
+| Panel suggestions, Home admin | none | "Explain: <band> — <item>" for each item, worst first |
+| Data Health bands and Transaction Variance card heads | "✦ AI" when AI is on, "View →" when off | "View →" always; title "Open <subject>" |
+| Walkthrough rail, a band's card | "✦ Open the AI analysis of this →" | "Open <subject> →" (the band link's own title, e.g. "Open the model DMAAI review →") |
+| Offset entry modal | AI strip ("Reading the entry…", then a one-line read) | removed; the footer gets the launcher tile (title "Ask RapidReconciler AI about this entry") |
+| Balancing entry modal | banner "✦ RapidReconciler AI is assembling your balancing entry…" and an AI strip after the figures | banner "Assembling your balancing entry…"; strip removed; footer tile as above |
+| Panel suggestion, an entry modal open | none | "Summarize this entry for the approver" |
+| Panel answer, no entry open | none | "Open a company's adjusting entry first." / "Open a balancing entry first." |
+| Model DMAAI band help ("What to do") | "AI (or View) opens the Model DMAAI Review" | "View opens the Model DMAAI Review" |
+| RR University: Administrator start here, Your Home Screen | "each item also has Explain" + an Explain pill on both rows of the picture | the panel offers each item as "Explain: …"; the picture shows Open only |
+| Same guide, The five features table | daily brief and worklist reads; company analysis on click, cardex Investigate; ask boxes on Home and As Of; the AI line on entries; Ask-AI questions on the admin Home | each row names the panel questions it now governs |
+| RR University: Start here Inventory, the steps | "carries the RapidReconciler AI read of the company (when AI is on)" | "carries RapidReconciler's start-here line for the company"; each step card also links to the page behind it |
+| RR University: Cardex variance 1.4 | "Investigate asks RapidReconciler to read the item's position…" | the panel's "Why doesn't this item tie?" reads the item's position… (5a removed the button; this guide was missed then) |
+
+**Layout change not in the draft above:** Home's launcher sits in the bottom bar, which the entry modals cover, so
+"Summarize this entry for the approver" could not be reached with a modal open. Each entry modal's footer carries the
+same launcher tile (`data-ai-open`, `ai-launcher.js`), and the modal steps left of the panel when it opens so the entry
+and the answer sit side by side.
+
 ## Suggested order
 
 1. Route the five pages through `ai-gate.js` (no visible change beyond consistent

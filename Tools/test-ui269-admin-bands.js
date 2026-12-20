@@ -6,7 +6,8 @@
  * Here's your day band. Change all the cards to bands. Add a new band for contacts that the admin can change that
  * will sync to valc ... plus add a new 'Send Invoices To' email slot." Rulings 2026-11-24: only an administrator
  * edits the contacts (the server checks), Contact 2 is only an address, Send Invoices To feeds the request-invoice
- * email, and Explain shows only on a plan that includes AI.
+ * email, and Explain shows only on a plan that includes AI. UI-284 (owner 2026-12-19) moved Explain to the AI panel,
+ * which offers each day item as a question, so the rows carry no Explain button on any plan.
  *
  * jsdom is not a dependency of this repo, so this parses the SHIPPED admin markup out of RRV8/home.html with a small
  * HTML parser and runs the SHIPPED UI-269 block (sliced from the same file) over it, with rrFetch, RRAI and
@@ -15,7 +16,7 @@
  *   M1  the bands carry every id the existing painters write, inside a band body; Contacts and Here's your day exist
  *   D1  Here's your day ranks red, then amber, then to do, from rows and from a band's own dot
  *   D2  item text is escaped
- *   D3  Explain shows only when the plan includes AI (not on 'off', not while the plan is unknown)
+ *   D3  no Explain button on any plan; each repaint tells the AI panel the day's items changed (UI-284)
  *   D4  nothing to do: "Checking..." while a dot is unknown, then "Nothing needs you today."
  *   D5  an instance-health chip that needs the administrator is listed
  *   B1  a folded band's pill counts its needs and its line names the first; a clear band says so and what it holds
@@ -26,8 +27,8 @@
  *   C3  a refused save shows the reason and re-enables Save
  *   W1  the Administrator view has no tabs (no Walkthrough): a source check, labelled as one
  *
- * MUTATION ARMS (each must redden at least one assertion): the rank sort removed; the AI-plan gate removed; the
- * contacts "missing" check removed.
+ * MUTATION ARMS (each must redden at least one assertion): the rank sort removed; the AI panel not told of a repaint;
+ * the contacts "missing" check removed.
  */
 'use strict';
 const fs = require('fs');
@@ -150,7 +151,7 @@ function sliceBetween(src, a, b) {
   if (i < 0 || j < 0) throw new Error('block not found: ' + a);
   return src.slice(i, j);
 }
-const BLOCK = sliceBetween(HOME_SRC, '  // ---- UI-269 the Administrator home as bands', '  // ---- Ask-AI pills (Administrator)');
+const BLOCK = sliceBetween(HOME_SRC, '  // ---- UI-269 the Administrator home as bands', '  // ---- The administrator\'s questions (UI-284');
 const ESC = (() => { const at = HOME_SRC.indexOf('\n  function esc(s) {'); return HOME_SRC.slice(at + 1, HOME_SRC.indexOf('\n  }\n', at) + 4); })();
 
 function harness(opts) {
@@ -166,11 +167,11 @@ function harness(opts) {
     localStorage: { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
     isAdmin: () => true,
     rrFetch: (url, init) => { fetches.push({ url, init }); return opts.respond ? opts.respond(url, init) : Promise.resolve({}); },
-    askAdmin: q => { ctx.__asked = q; },
   };
   ctx.window = {
     RRAI: { plan: () => (opts.plan === undefined ? 'grounded' : opts.plan) },
     RRV8: {
+      aiContext: { changed: () => { ctx.__changed = (ctx.__changed || 0) + 1; } },
       setDotState: (el, s) => { if (el) el.setAttribute('data-state', s); },
       fetchErrorMessage: (area, err) => 'Could not reach ' + area + ': ' + (err && err.message),
     },
@@ -202,7 +203,7 @@ async function main() {
     const ids = ['licenseDot', 'licDays', 'licRenewal', 'licSeats', 'licenseSub', 'teamDot', 'teamUsersRow', 'teamReviewRow',
       'teamPwRow', 'teamSub', 'activityDot', 'actFeed', 'actFeedEmpty', 'tsDot', 'tsRows', 'tsConnRow', 'tsLoadsRow',
       'tsServerRow', 'tsSub', 'contactsDot', 'admC1', 'admC2Name', 'admC2', 'admInv', 'admContactsSave', 'admContactsMsg',
-      'admDayList', 'admDayCount', 'aiPlanTierLabel', 'adminAnsPanel', 'adminAnsQ', 'adminAnsText', 'dataRefreshRow', 'dataPurgeRow'];
+      'admDayList', 'admDayCount', 'aiPlanTierLabel', 'dataRefreshRow', 'dataPurgeRow'];
     const missing = ids.filter(id => !h.byId(id));
     check('M1 every id the painters write is in the shipped markup', missing.length === 0, 'missing: ' + missing.join(', '));
     const bands = h.root.querySelectorAll('#adminGrid .adm-band').map(b => b.id);
@@ -211,7 +212,7 @@ async function main() {
     check('M1 each band\'s contents sit in its foldable body', outside.length === 0, outside.join(', '));
     const dotsInHead = ['licenseDot', 'teamDot', 'activityDot', 'tsDot', 'contactsDot'].filter(id => !h.byId(id).closest('.adm-band-head'));
     check('M1 each band\'s dot is in its head', dotsInHead.length === 0, dotsInHead.join(', '));
-    check('M1 the AI ask pills are gone', !/admin-ask-pill|id="adminAskBar"/.test(MARKUP));
+    check('M1 the AI ask pills and the Explain answer panel are gone', !/admin-ask-pill|id="adminAskBar"|id="adminAnsPanel"/.test(MARKUP));
     // H1: every band head has a Help pill naming a section that exists in the doc it opens. The ids are read out of
     // the doc, so a renamed heading fails here instead of opening the guide at its index.
     const helps = h.root.querySelectorAll('#adminGrid .adm-band').map(b => {
@@ -243,14 +244,15 @@ async function main() {
     check('D1 the count says 3', h.byId('admDayCount').textContent === '3');
     check('T1 the day band is tinted red when its worst item is a problem', h.byId('adminBrief').getAttribute('data-state') === 'attention');
     check('D2 row text is escaped', /Data loads: &lt;b&gt;late&lt;\/b&gt;/.test(html) && !/<b>late/.test(html));
-    check('D3 Explain shows on a plan with AI', (html.match(/data-day-explain=/g) || []).length === 3);
+    check('D3 no Explain button on a plan with AI (the AI panel offers each item)', !/data-day-explain=|adm-day-explain/.test(html));
+    check('D3 the repaint tells the AI panel the items changed', (h.ctx.__changed || 0) > 0);
     check('D1 each item opens its page', /href="admin-users.html"/.test(html) && /href="admin-companies.html"/.test(html) && /href="admin-data-refresh.html"/.test(html));
   }
   for (const plan of ['off', null]) {
     const h = harness({ plan });
     allOk(h); setRow(h, 'teamReviewRow', 'attention', 'Access review is overdue');
     h.t.day();
-    check('D3 no Explain when the plan is ' + JSON.stringify(plan), !/data-day-explain=/.test(h.byId('admDayList').innerHTML)
+    check('D3 no Explain when the plan is ' + JSON.stringify(plan), !/data-day-explain=|adm-day-explain/.test(h.byId('admDayList').innerHTML)
       && /Access review is overdue/.test(h.byId('admDayList').innerHTML));
   }
 
@@ -349,8 +351,8 @@ async function main() {
   const arms = [
     ['rank sort removed', s => s.replace("items.sort(function (a, b) { return (ADM_STATE_RANK[a.state] - ADM_STATE_RANK[b.state]) || (a.order - b.order); });", ''),
       h => { allOk(h); h.byId('licenseDot').setAttribute('data-state', 'watch'); setRow(h, 'teamReviewRow', 'attention', 'x'); h.t.day(); return h.t.items()[0].state === 'attention'; }],
-    ['AI-plan gate removed', s => s.replace("return !!p && p !== 'off';", 'return true;'),
-      h => { allOk(h); setRow(h, 'teamReviewRow', 'attention', 'x'); h.t.day(); return !/data-day-explain=/.test(h.byId('admDayList').innerHTML); }, { plan: 'off' }],
+    ['the AI panel not told of a repaint', s => s.replace("    if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.changed();   // UI-284: the day items are the AI panel's questions\n", ''),
+      h => { allOk(h); setRow(h, 'teamReviewRow', 'attention', 'x'); h.t.day(); return (h.ctx.__changed || 0) > 0; }],
     ['contacts missing check removed', s => s.replace("return f[1] !== 'contact2Name' && !c[f[1]];", 'return false;'),
       h => { h.t.paint({ contact1Email: 'a@x.example' }); return h.byId('contactsDot').getAttribute('data-state') === 'todo'; }],
   ];

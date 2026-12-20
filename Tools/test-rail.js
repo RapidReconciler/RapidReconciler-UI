@@ -359,20 +359,20 @@ runS1();
 {
   const p = page({ body: '<section id="analystTxVar"><div data-band="txv-card" data-band-key="txv:A" data-band-state="attn" data-band-title="Late receipts">'
     + '<span data-band-line hidden>$100 · 3 rows</span><div class="txv-dx-cause" data-band-read>Receipts posted after the period closed.</div>'
-    + '<a class="txv-aibtn" href="ai.html?x=1">AI</a></div></section>', tab: 'txvar' });
+    + '<a class="txv-aibtn is-plain" href="ai.html?x=1" data-band-open title="Open the analysis">View</a></div></section>', tab: 'txvar' });
   p.api.renderWalkRail('txvar', null);
   const need = p.card().querySelector('.walk-card-need li');
   p.click(p.rail().querySelector('[data-rail-next]'));
   const c = p.card();
   const help = c.querySelector('.walk-card-foot .band-help');
-  check('R5 a band\'s card: what it is, what to do, its line, its read (never labelled AI), AI link, Help and Read more',
+  check('R5 a band\'s card: what it is, what to do, its line, its read (never labelled AI), its page (UI-284), Help and Read more',
     [need.textContent.indexOf('$100 · 3 rows') >= 0 && need.textContent.indexOf('Receipts posted') >= 0,
       !!c.querySelector('.walk-card-look'), c.querySelectorAll('.walk-card-todo li').length > 0,
       (c.querySelector('.walk-card-now') || { textContent: '' }).textContent.indexOf('$100 · 3 rows') >= 0,
       (c.querySelector('.walk-card-read') || { textContent: '' }).textContent, /RapidReconciler AI/.test(c.textContent),
-      (c.querySelector('.walk-card-aigo') || { getAttribute: () => null }).getAttribute('href'),
+      (c.querySelector('.walk-card-open a') || { getAttribute: () => null }).getAttribute('href'), (c.querySelector('.walk-card-open a') || { textContent: '' }).textContent,
       help && help.getAttribute('data-help-src'), help && help.textContent, !!c.querySelector('.walk-doc')],
-    [true, true, true, true, 'What RapidReconciler seesReceipts posted after the period closed.', false, 'ai.html?x=1',
+    [true, true, true, true, 'What RapidReconciler seesReceipts posted after the period closed.', false, 'ai.html?x=1', 'Open the analysis →',
       '../RRUniversity/start-here-inventory.html#hb-txv-card', 'Help', true]);
 }
 {

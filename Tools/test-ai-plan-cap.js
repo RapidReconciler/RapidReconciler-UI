@@ -173,42 +173,46 @@ async function homeSuite() {
   check('A5 the plan read feeds the cap', h.plansSet, [['RapidReconciler_Prod_V8', 'scrubbed']]);
 }
 
-// K1/K2: the Accountant/Analyst assistant card's own off-state painter. Measured live
-// 2026-10-22: on an Off plan it said "Switched off. Turn AI on for reconciliation help."
-const K_START = '  function _setAiAsstTier() {';
-const K_END = '\n  function renderAcctTriage(d) {';
-once(html, K_START, 'card start'); once(html, K_END, 'card end');
+// K1/K2: the Off answer the AI panel gives on Home. UI-284 retired the assistant card, whose painter this
+// used to run (measured live 2026-10-22: on an Off plan it said "Switched off. Turn AI on for reconciliation
+// help."); the panel's administrator question (_adminAskRun) carries the same sentence now.
+const K_START = '  function _adminAskRun(q) {';
+const K_END = '\n  function _adminAskPrompt(q, tier) {';
+once(html, K_START, 'admin run start'); once(html, K_END, 'admin run end');
 const CARD_SRC = html.slice(html.indexOf(K_START), html.indexOf(K_END));
 // The sentence is declared in RRV8/ai-gate.js (UI-240 slice 2); Home's AI_NOT_IN_PLAN is the gate's, by alias.
 const NOT_IN_PLAN = (GATE.match(/var AI_NOT_IN_PLAN = ('[^']*');/) || [])[1];
 if (!NOT_IN_PLAN) { console.log('HARNESS BROKEN: AI_NOT_IN_PLAN not found in RRV8/ai-gate.js'); process.exit(1); }
 once(html, '  var AI_NOT_IN_PLAN = _aiGate.AI_NOT_IN_PLAN;', 'Home AI_NOT_IN_PLAN alias');
 function card(tier, plan) {
-  const els = {};
-  const el = (id) => (els[id] = els[id] || { textContent: '', setAttribute() {}, id });
-  const sb = { window: { RRAI: { plan: () => plan } }, $: el, _recsummaryLevel: () => tier, _viewRole: () => 'accountant',
-               _acctHasClearable: () => true };
+  const sb = { window: { RRAI: { plan: () => plan } }, _recsummaryLevel: () => tier, out: null,
+               _adminAskPrompt: () => { throw new Error('an Off level must not build a prompt'); } };
   sb.RRAI = sb.window.RRAI;
   sb.window.window = sb.window;
   vm.createContext(sb);
-  // UI-281: the card's Off sentence is the gate's aiOffWhy, reached through Home's alias, so run the real gate.
   vm.runInContext(GATE + GLUE + 'var _aiGate = RRV8.aiGate({});\nfunction aiOffWhy(f) { return _aiGate.offWhy(f); }\n' +
-                  'var AI_NOT_IN_PLAN = ' + NOT_IN_PLAN + ';\n' + CARD_SRC + '\n_setAiAsstTier();', sb);
-  return el('acctAiGreeting').textContent;
+                  'var AI_NOT_IN_PLAN = ' + NOT_IN_PLAN + ';\n' + CARD_SRC + '\n_adminAskRun("Explain: Team \\u2014 a seat is free").then(function (r) { out = r; });', sb);
+  return sb;
 }
-function cardSuite() {
-  console.log('\nassistant card (home.html)');
-  check('K1 an Off plan: the card names the plan and who to ask, not a switch',
-        [/not part of this RapidReconciler plan/.test(card('off', 'off')), /Turn AI on/.test(card('off', 'off'))], [true, false]);
+async function answer(tier, plan) {
+  const sb = card(tier, plan);
+  await new Promise((r) => setTimeout(r, 0));
+  return sb.out && !sb.out.ok ? sb.out.why : JSON.stringify(sb.out);
+}
+async function cardSuite() {
+  console.log('\nAI panel Off answer (home.html)');
+  const offPlan = await answer('off', 'off'), offLevel = await answer('off', 'full');
+  check('K1 an Off plan: the answer names the plan and who to ask, not a switch',
+        [/not part of this RapidReconciler plan/.test(offPlan), /Turn AI on/.test(offPlan)], [true, false]);
   once(html, '  function aiOffWhy(f) { return _aiGate.offWhy(f); }', 'Home aiOffWhy alias');
-  check('K2 an Off that is not the plan names no switch (UI-281)', /Turn AI on|switched off/i.test(card('off', 'full')), false);
-  check('K2 and it is the gate\'s sentence', card('off', 'full'), 'AI is off for this database.');
+  check('K2 an Off that is not the plan names no switch (UI-281)', /Turn AI on|switched off/i.test(offLevel), false);
+  check('K2 and it is the gate\'s sentence', offLevel, 'AI is off for this database.');
 }
 
 (async () => {
   await rraiSuite(RRAI_SRC, 'RRAI (config.js)');
   await homeSuite();
-  cardSuite();
+  await cardSuite();
   const real = failures;
 
   // MUTATION CONTROLS: each must redden what it names, or the checks above prove nothing.

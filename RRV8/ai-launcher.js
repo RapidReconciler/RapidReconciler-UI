@@ -189,6 +189,13 @@
     place();
     window.addEventListener('rrv8:sidepanel', function (e) { if (e.detail && e.detail.panel !== 'ai') close(); });
     window.addEventListener('rrv8:aicontextchange', function () { if (isOpen()) paint(); });
+    // A second tile where the launcher cannot be reached (UI-284: Home's entry modals cover the bottom bar). Any
+    // [data-ai-open] element opens the panel; an empty one gets the launcher's icon.
+    Array.prototype.forEach.call(document.querySelectorAll('[data-ai-open]'), function (b) { if (!b.innerHTML) b.innerHTML = ICON; });
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('[data-ai-open]') : null;
+      if (t) { e.preventDefault(); open(); }
+    });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && isOpen()) close(); });
   }
 

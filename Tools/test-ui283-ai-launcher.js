@@ -11,12 +11,15 @@
  *   L3  one panel at a time: help opening closes it; Escape and the launcher close it
  *   L4  a question: echoed, "Thinking…", then the answer with its doc links and "What was sent"; a refusal shows its
  *       reason; a second question while one runs is not sent
+ *   L5  UI-284: a typed question empties the box once it is asked (DAC-94, owner 2026-11-05: "the AI assistant
+ *       question never clears"; test-ask-box-clears.js held this for the retired Ask boxes), and a [data-ai-open]
+ *       tile (Home's entry modals) gets the launcher's icon and opens the panel
  *   H1  help announces itself on both ways it opens, and closes when the AI panel opens
  *   P1  every V8 page loads the launcher and the registry; Home and In Transit host it in the bottom bar and no
  *       longer carry the RR University pill
  *
  * MUTATION CONTROLS: the launcher ignoring [data-ai-host] must turn L1 red; dropping its side-panel listener must turn
- * L3 red; help's openSrc not announcing must turn H1 red.
+ * L3 red; help's openSrc not announcing must turn H1 red; the panel keeping a typed question must turn L5 red.
  */
 'use strict';
 const fs = require('fs');
@@ -80,6 +83,7 @@ function boot(opts) {
   opts = opts || {};
   const d = makeDom();
   if (opts.host) { const bar = new d.Node('div'); bar.setAttribute('data-ai-host', ''); d.body.appendChild(bar); d.bar = bar; }
+  if (opts.tile) { const tl = new d.Node('button'); tl.setAttribute('data-ai-open', ''); d.body.appendChild(tl); d.tile = tl; }
   if (opts.floatingHelp) { const h = new d.Node('button'); h.className = 'topbar-help'; h.style.position = 'fixed'; d.body.appendChild(h); }
   const sent = [], strips = [], timers = [];
   const sb = {
@@ -167,6 +171,20 @@ async function run(srcs) {
       && why && why.textContent === 'AI is off for this database.' && why.classList.contains('is-why') && t.L.isOpen(),
       JSON.stringify({ second, n: turns.length, thinking, a: a.textContent, sent: t.sent, strips: t.strips, why: why && why.textContent })); }
 
+  // L5
+  { const t = boot({ host: true, producer, tile: true, launcher: srcs.launcher });
+    const input = t.drawer.querySelector('textarea'), form = t.drawer.querySelector('form');
+    input.value = 'typed?';
+    form.dispatch('submit');
+    const turns = t.drawer.querySelectorAll('.ai-drawer-turn');
+    const cleared = input.value === '' && turns.length === 1 && turns[0].querySelector('.ai-drawer-q').textContent === 'typed?';
+    t.L.close();
+    const tile = t.d.tile;
+    t.d.fireDoc('click', { preventDefault() {}, target: { closest: (sel) => (sel === '[data-ai-open]' ? tile : null) } });
+    check('L5', 'a typed question empties the box once asked; a [data-ai-open] tile carries the icon and opens the panel',
+      cleared && tile.innerHTML === t.L.ICON && t.L.isOpen(),
+      JSON.stringify({ value: input.value, turns: turns.length, icon: tile.innerHTML === t.L.ICON, open: t.L.isOpen() })); }
+
   // H1: help-sidebar's half, sliced out and run with its page stubbed.
   { const help = srcs.help;
     const pick = (start, end) => { const i = help.indexOf(start); const j = help.indexOf(end, i); if (i < 0 || j < 0) { console.log('HARNESS BROKEN: help-sidebar.js anchor ' + start); process.exit(1); } return help.slice(i, j + end.length); };
@@ -223,6 +241,7 @@ function mutate(src, from, to, what) {
     ['the launcher drops its side-panel listener', 'L3', Object.assign({}, base, { launcher: mutate(LAUNCHER, "window.addEventListener('rrv8:sidepanel', function (e) { if (e.detail && e.detail.panel !== 'ai') close(); });", '', 'listener') })],
     ['help\'s openSrc stops announcing', 'H1', Object.assign({}, base, { help: mutate(HELP, "    function openSrc(src, title, band) {\n      announce();", '    function openSrc(src, title, band) {', 'help announce') })],
   ];
+  arms.push(['the panel keeps a typed question in the box', 'L5', Object.assign({}, base, { launcher: mutate(LAUNCHER, "      input.value = '';\n", '', 'clear') })]);
   let armFail = 0;
   for (const [name, want, srcs] of arms) {
     failures = 0; reds.length = 0;

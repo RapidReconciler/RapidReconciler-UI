@@ -84,8 +84,6 @@
   /* Home's .acct-panels is a grid whose track sizes to its widest child. Orders has 35 columns, so without this
      the track grows past the viewport and the whole page scrolls sideways instead of the grid's own scroller. */
   .acct-panels.it-panel { grid-template-columns: minmax(0, 1fr); }
-  /* Orders has no period chart (it is current state), so the assistant card takes the whole top row there. */
-  .acct-top.it-solo > #acctTriage { flex: 1 1 auto; }
   .it-lede { font-size: 13px; color: var(--text-muted); line-height: 1.55; margin: 0 0 2px; max-width: 900px; }
   .it-lede b { color: var(--navy); }
 
@@ -211,49 +209,20 @@
   </div>
 
   <div id="itWork" hidden>
-    <!-- Analyst day brief, Home's (#analystDayBriefTop): deterministic chips, one per analyst tab, and one AI lead
-         ("start here"). The eyebrow names the AI only when the AI wrote the lead. Analyst view only. -->
+    <!-- Analyst day brief, Home's (#analystDayBriefTop): deterministic chips, one per analyst tab, and the computed
+         "start here" lead. UI-284: the AI no longer rewrites it; the AI panel asks "What should I start with today?".
+         Analyst view only. -->
     <div class="alh-brief" id="analystDayBriefTop" hidden>
       <div class="alh-brief-eyebrow" id="alhBriefEyebrow">RapidReconciler &middot; Here&rsquo;s your day</div>
       <p class="alh-brief-body" id="analystDayBriefBody">Reading your day&hellip;</p>
       <div class="alh-chips" id="analystDayBriefChips" hidden></div>
     </div>
 
-    <!-- Home's top row: the assistant card (left) and the out-of-balance-by-period chart. Click a bar to work that
-         period. The card is Home's #acctTriage: RR Accounting Assistant for the accountant, RR Analyst Assistant for
-         the analyst. The form is persistent, so a typed question survives a repaint. -->
+    <!-- Home's top row: the out-of-balance-by-period chart. Click a bar to work that period. UI-284: the assistant
+         card (#acctTriage) and its answer band (#acctAnsBand) went to the RapidReconciler AI panel. The row hides
+         with the chart (Orders and Excluded Orders are current state, so they have none). -->
     <div class="acct-top" id="acctTop">
-      <div class="acct-triage" id="acctTriage" hidden data-ai-tier="full">
-        <div class="ai-asst-head">
-          <span class="ai-orb" aria-hidden="true">
-            <span class="ai-orb-pulse"></span>
-            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg>
-          </span>
-          <div>
-            <div class="ai-asst-name" id="aiAsstName">RR Accounting Assistant</div>
-            <div class="ai-asst-status"><span class="ai-asst-dot"></span><span id="acctAiStatusText">Full Plan</span></div>
-          </div>
-        </div>
-        <div class="ai-asst-greeting" id="acctAiGreeting"></div>
-        <form class="acct-ask-form" id="acctAskForm">
-          <textarea class="acct-ask-input" id="acctAskInput" rows="1" autocomplete="off" placeholder="Ask a question&hellip;"></textarea>
-          <button type="submit" class="acct-ask-send" id="acctAskBtn" aria-label="Ask RapidReconciler AI" title="Ask">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-          </button>
-        </form>
-      </div>
       <section class="period-widget" id="periodWidget" hidden aria-label="In Transit out of balance by period"></section>
-    </div>
-
-    <!-- The answer on its own full-width row, as on Home. Filled by itAsk(). -->
-    <div class="acct-ans-band" id="acctAnsBand" hidden>
-      <span class="acct-ans-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.6l1.9 5.1a5 5 0 0 0 2.9 2.9l5.1 1.9-5.1 1.9a5 5 0 0 0-2.9 2.9L12 21.4l-1.9-5.1a5 5 0 0 0-2.9-2.9L2.1 11.5l5.1-1.9a5 5 0 0 0 2.9-2.9z"/></svg></span>
-      <div class="acct-ans-body">
-        <div class="acct-ans-label" id="aiAnsLabel">RR Accounting Assistant</div>
-        <div class="acct-ans-q" id="acctAnsQ" hidden></div>
-        <div class="acct-ans-text" id="acctAskAnswer"></div>
-      </div>
-      <button type="button" class="acct-ans-dismiss" id="acctAnsDismiss" title="Dismiss" aria-label="Dismiss answer">&times;</button>
     </div>
 
     <div class="subnav" id="subNav" hidden role="tablist" aria-label="In Transit"></div>
@@ -538,7 +507,6 @@
   function setViewRole(r) {
     if (entitledViews().indexOf(r) < 0) return;
     try { localStorage.setItem('rrv8.viewRole', r); } catch (_) {}
-    if (!_asking) clearAnswer();   // an answer belongs to the view it was asked in (Home does the same)
     applyViewRole();
   }
 
@@ -905,7 +873,8 @@
   var PW_COLOR = '#2f6fed', PW_WINDOW = 12, _pwExpanded = false;
   function renderPeriodWidget() {
     var box = $('periodWidget'), pts = (S.history[S.company] || []).slice();
-    if (isOrdersTab(S.tab) || !pts.length) { box.hidden = true; return; }
+    if (isOrdersTab(S.tab) || !pts.length) { box.hidden = true; $('acctTop').hidden = true; return; }
+    $('acctTop').hidden = false;
     var periods = pts.map(function (p) { return isoDay(p.period); });
     var byP = {}; pts.forEach(function (p) { byP[isoDay(p.period)] = Math.abs(num(p.outOfBalance)); });
     var win = (!_pwExpanded && periods.length > PW_WINDOW) ? periods.slice(-PW_WINDOW) : periods;
@@ -1461,8 +1430,8 @@
 
   // ===================== AI ASSISTANTS (UI-240 slice 3) =====================
   // Owner 2026-11-05: "add AI assistants like inventory has for both analyst and accountant". Home's two surfaces in
-  // Home's markup: the assistant card (#acctTriage with its ask box and the #acctAnsBand answer row), named
-  // RR Accounting Assistant or RR Analyst Assistant by view, and the analyst day brief (#analystDayBriefTop).
+  // Home's markup: the analyst day brief (#analystDayBriefTop). UI-284: the assistant card and its answer row went to
+  // the RapidReconciler AI panel, which asks through itAskRun (RR Accounting Assistant or RR Analyst Assistant by view).
   // Every call goes through RRV8.aiGate (ai-gate.js), the gate Home uses, so the plan, the administrator's
   // per-feature level and this browser's AI switch apply here exactly as there. The grounding is In Transit's own
   // (RRV8.TRANSIT_GROUNDING): Inventory's ANALYST_GROUNDING tells the model in-transit is a separate surface.
@@ -1654,38 +1623,14 @@
     });
   }
 
-  // ---- the card: Home's _setAiAsstTier, for this page's two views ----
-  function setAsstTier() {
-    var vr = viewRole(), tier = aiLevel('ask'), off = (_gate && tier === 'off') ? _gate.offWhy('ask') : null;
-    $('acctTriage').setAttribute('data-ai-tier', _gate ? tier : 'off');
-    $('acctAiStatusText').textContent = { off: 'Off', grounded: 'Basic', scrubbed: 'Enhanced', full: 'Full Plan' }[_gate ? tier : 'off'] || 'Assistant';
-    // Each Off fact names who can change it (ai-gate.js offWhy). UI-281: no browser switch any more.
-    $('acctAiGreeting').textContent = !_gate ? GATE_MISSING
-      : off ? off.why
-      : ({ grounded: 'Ask me about the figures on screen.', scrubbed: 'I read across your sources — ask about a pattern.',
-           full: vr === 'analyst' ? 'I’m here to help you prevent variances at the source. Ask me anything about it.'
-                                  : 'I’m here to help you reconcile and clear these variances. Ask me anything about it.' })[tier] || '';
-    $('aiAsstName').textContent = ROLE_ASST[vr] || ''; $('aiAnsLabel').textContent = ROLE_ASST[vr] || '';
-    var shut = !_gate || tier === 'off', input = $('acctAskInput');
-    input.disabled = shut; $('acctAskBtn').disabled = shut || _asking;
-    input.placeholder = shut ? ((window.RRAI && RRAI.plan && RRAI.plan() === 'off') ? 'Not part of this plan.' : 'AI is off.') : 'Ask a question…';
-  }
+  // UI-284: the assistant card went to the AI panel, so only the analyst's day brief is painted here.
   function paintAssistants() {
-    var vr = viewRole(), lane = !!ROLE_ASST[vr];
-    $('acctTriage').hidden = !lane;
-    $('acctTop').classList.toggle('it-solo', isOrdersTab(S.tab));
-    if (!lane) { $('analystDayBriefTop').hidden = true; return; }
-    setAsstTier();
-    if (vr === 'analyst') renderBrief(); else $('analystDayBriefTop').hidden = true;
+    if (viewRole() === 'analyst') renderBrief(); else { $('analystDayBriefTop').hidden = true; _briefSrc = null; }
+    if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.changed();
   }
 
   // ---- ask ----
-  var _asking = false, _convo = null, _lastAsk = null;
-  function showQuestion(q) { $('acctAnsBand').hidden = false; var e = $('acctAnsQ'); e.textContent = q; e.hidden = false; }
-  function clearAnswer() {
-    $('acctAnsBand').hidden = true; $('acctAskAnswer').textContent = ''; var e = $('acctAnsQ'); e.textContent = ''; e.hidden = true;
-    _aiRenderDocStrip(null, [], 'itDocStrip');
-  }
+  var _convo = null;
   function itPrompt(vr, tier, facts, q, prev) {
     var G = window.RRV8 || {};
     // UI-240: this page's glossary entries, for this view, LEAD, as on Home: the server prepends a DMAAI reference as
@@ -1709,30 +1654,8 @@
       + 'Give every amount exactly as the facts state it, to the cent and with its currency symbol; never round it. If a number is not in the facts, say so. This surface uses "• " for its bullets, which OVERRIDES the "- " default below.\n'
       + (G.AI_REGISTER || '');
   }
-  function itAsk(presetQ) {
-    if (_asking) return;
-    var input = $('acctAskInput'), ans = $('acctAskAnswer');
-    var q = trim(presetQ != null ? presetQ : input.value); if (!q) return;
-    var vr = viewRole(); if (!ROLE_ASST[vr]) return;
-    var tier = aiLevel('ask');
-    showQuestion(q);
-    // DAC-94 (owner 2026-11-05, "the AI assistant question never clears"): the band above echoes the question, so
-    // the box empties once it is taken. Only a TYPED one: a re-ask after a level change must not wipe a new draft.
-    if (presetQ == null) { input.value = ''; input.style.height = 'auto'; }
-    if (!_gate) { ans.textContent = GATE_MISSING; return; }
-    if (tier === 'off') { ans.textContent = _gate.offWhy('ask').why; return; }   // never a silent refusal (VLC-234)
-    _asking = true; _lastAsk = { q: q, role: vr };
-    $('acctAskBtn').disabled = true; ans.textContent = 'Thinking…';
-    _aiRenderDocStrip(ans.parentNode, [], 'itDocStrip');
-    itAskRun(q, vr).then(function (r) {
-      ans.textContent = r.ok ? r.text : r.why;
-      if (r.ok && r.prompt && window.RRAI && RRAI.showSent) RRAI.showSent(ans, r.prompt);
-      _aiRenderDocStrip(ans.parentNode, r.ok ? r.slugs : [], 'itDocStrip');
-    }).then(function () { _asking = false; $('acctAskBtn').disabled = aiLevel('ask') === 'off'; });
-  }
-  // UI-282: the question with no DOM, shared by the Ask box above and the AI panel (ai-context.js). Resolves
-  // { ok, text, slugs, prompt } or { ok: false, why }; never rejects. The gate and off checks repeat itAsk's because
-  // the panel calls this directly.
+  // UI-282: the question with no DOM, asked from the AI panel (ai-context.js). Resolves { ok, text, slugs, prompt } or
+  // { ok: false, why }; never rejects.
   function itAskRun(q, vr) {
     if (!ROLE_ASST[vr]) return Promise.resolve(null);
     if (!_gate) return Promise.resolve({ ok: false, why: GATE_MISSING });
@@ -1758,15 +1681,25 @@
   if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.register({
     page: 'transit',
     context: function () { return { view: viewRole(), tab: S.tab || '', company: S.company || '', period: S.period || '' }; },
-    ask: function (q) { var vr = viewRole(); return ROLE_ASST[vr] ? itAskRun(q, vr) : null; }
+    // UI-284: built from page state, no AI call (decision 12).
+    suggest: function () {
+      var vr = viewRole(), out = [];
+      if (vr === 'analyst' && _briefSrc) out.push({ text: IT_Q_DAY, feature: 'summaries' });
+      if (vr === 'accountant' && S.company && !isOrdersTab(S.tab)) out.push({ text: 'What makes up Company ' + S.company + '\u2019s out of balance?' });
+      if (vr === 'analyst' && S.company) out.push({ text: 'Which orders should I look at first?' });
+      return out;
+    },
+    ask: function (q) {
+      var vr = viewRole();
+      if (vr === 'analyst' && q === IT_Q_DAY) return itBriefRun();
+      return ROLE_ASST[vr] ? itAskRun(q, vr) : null;
+    }
   });
+  var IT_Q_DAY = 'What should I start with today?';
+  var IT_BRIEF_ASK = 'Reply with ONE or TWO plain sentences and nothing else: what needs the analyst first and why, naming the tab to open. A roll-forward break comes before everything else. If nothing needs attention, say so plainly. No bullets, no greeting.\n';
 
   // ---- the analyst day brief ----
-  var _briefSig = '', _briefGen = 0;
-  function setEyebrow(aiOn) {
-    $('alhBriefEyebrow').innerHTML = aiOn ? '<span class="alh-brief-spark" aria-hidden="true">✦</span> RapidReconciler AI · Here’s your day' : 'RapidReconciler · Here’s your day';
-  }
-  function briefNote(text) { var b = $('analystDayBriefBody'); var s = document.createElement('span'); s.className = 'hai-unavailable'; s.textContent = ' ' + text; b.appendChild(s); }
+  var _briefSig = '', _briefGen = 0, _briefSrc = null;
   function renderChips(chips) {
     var host = $('analystDayBriefChips');
     host.innerHTML = chips.map(function (c) {
@@ -1780,46 +1713,43 @@
     var host = $('analystDayBriefTop'), body = $('analystDayBriefBody');
     if (viewRole() !== 'analyst' || !S.company || !S.history[S.company]) { host.hidden = true; return; }
     host.hidden = false;
-    var tier = _gate ? aiLevel('summaries') : 'off', sig = dbName() + '|' + S.company + '|' + S.period + '|' + tier;
-    if (sig === _briefSig) return;   // a tab switch does not re-ask; a new company, period or level does
+    var sig = dbName() + '|' + S.company + '|' + S.period;
+    if (sig === _briefSig) return;   // a tab switch does not re-read; a new company or period does
     _briefSig = sig; var gen = ++_briefGen;
-    body.textContent = 'Reading your day…'; setEyebrow(false);
+    body.textContent = 'Reading your day…'; _briefSrc = null;
     itSources('analyst').then(function (src) {
       if (gen !== _briefGen) return;
       var chips = itBriefChips(itAnalystCounts(src), src.currency);
       renderChips(chips);
-      body.textContent = itBriefLead(chips);   // the lead is always there; the AI only rewrites it
-      if (!_gate) { briefNote(GATE_MISSING); return; }
-      if (tier === 'off') { briefNote(_gate.offWhy('summaries').why); return; }
-      var G = window.RRV8 || {};
-      var prompt = (G.TRANSIT_GROUNDING ? G.TRANSIT_GROUNDING + '\n\n' : '')
-        + 'You write the one "start here" line on an In Transit analyst\'s day brief. Four tabs sit below it: Data Health, Transaction Variance, Orders, Excluded Orders.\n'
-        + 'Facts in scope, the ONLY facts you may use:\n' + itAnalystFacts(src, tier).join('\n') + '\n\n'
-        + (G.dataAccessLine ? G.dataAccessLine(tier) + '\n' : '')
-        + 'Reply with ONE or TWO plain sentences and nothing else: what needs the analyst first and why, naming the tab to open. A roll-forward break comes before everything else. If nothing needs attention, say so plainly. No bullets, no greeting.\n'
-        + (G.AI_REGISTER || '');
-      return _gate.explain(prompt, { feature: 'summaries', ctx: G.aiCtx ? G.aiCtx('it-daybrief', S.company, S.period) : '' }).then(function (r) {
-        if (gen !== _briefGen) return;
-        if (r.ok) { body.textContent = r.text; setEyebrow(true); if (window.RRAI && RRAI.showSent) RRAI.showSent(body, r.prompt); }
-        else briefNote(r.why);
-      });
+      body.textContent = itBriefLead(chips);
+      _briefSrc = { src: src, lead: body.textContent };
+      if (window.RRV8 && RRV8.aiContext) RRV8.aiContext.changed();
     }).then(null, function (e) { if (gen === _briefGen) body.textContent = 'Couldn’t read your In Transit checks just now: ' + errText(e); });
+  }
+  // The analyst's day read, asked from the AI panel. Grounded in the sources the brief last read; masked by the
+  // summaries level at the time of asking. Resolves { ok, text, slugs, prompt } or { ok: false, why }; never rejects.
+  function itBriefRun() {
+    var b = _briefSrc;
+    if (!b) return Promise.resolve({ ok: false, why: 'Your In Transit checks have not loaded yet. Try again in a moment.' });
+    if (!_gate) return Promise.resolve({ ok: false, why: b.lead + ' ' + GATE_MISSING });
+    var tier = aiLevel('summaries');
+    if (tier === 'off') return Promise.resolve({ ok: false, why: b.lead + ' ' + _gate.offWhy('summaries').why });
+    var G = window.RRV8 || {};
+    var prompt = (G.TRANSIT_GROUNDING ? G.TRANSIT_GROUNDING + '\n\n' : '')
+      + 'You write the one "start here" line on an In Transit analyst\'s day brief. Four tabs sit below it: Data Health, Transaction Variance, Orders, Excluded Orders.\n'
+      + 'Facts in scope, the ONLY facts you may use:\n' + itAnalystFacts(b.src, tier).join('\n') + '\n\n'
+      + (G.dataAccessLine ? G.dataAccessLine(tier) + '\n' : '')
+      + IT_BRIEF_ASK
+      + (G.AI_REGISTER || '');
+    return _gate.explain(prompt, { feature: 'summaries', ctx: G.aiCtx ? G.aiCtx('it-daybrief', S.company, S.period) : '' }).then(function (r) {
+      return r.ok ? { ok: true, text: r.text, slugs: [], prompt: r.prompt } : { ok: false, why: b.lead + ' ' + r.why };
+    }, function () { return { ok: false, why: b.lead }; });
   }
 
   function wireAssistants() {
-    var form = $('acctAskForm'), input = $('acctAskInput');
-    form.addEventListener('submit', function (e) { e.preventDefault(); itAsk(); });
-    input.addEventListener('input', function () { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 150) + 'px'; });
-    input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); itAsk(); } });
-    $('acctAnsDismiss').addEventListener('click', clearAnswer);
     $('analystDayBriefChips').addEventListener('click', function (e) { var b = e.target.closest('[data-alh-chip]'); if (b) setSubView(b.getAttribute('data-alh-chip')); });
-    // The AI switch, the plan and the administrator's levels all arrive as this event. Re-run what is on screen at
-    // the new level, and an open question only in the view it was asked in (Home re-asks the accountant prompt on the
-    // analyst view; this does not).
-    window.addEventListener('rrv8:aitierchange', function () {
-      _briefSig = ''; paintAssistants();
-      if (_lastAsk && _lastAsk.role === viewRole() && !$('acctAnsBand').hidden && !_asking) itAsk(_lastAsk.q);
-    });
+    // The plan and the administrator's levels arrive as this event; the panel's suggestions follow them.
+    window.addEventListener('rrv8:aitierchange', function () { paintAssistants(); });
   }
 
   boot();
