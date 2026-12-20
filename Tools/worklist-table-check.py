@@ -682,7 +682,7 @@ def self_test():
         shutil.rmtree(tmp, ignore_errors=True)
     print("self-test OK (clean control quiet; stale chunk, stale group count, a non-dash Need cell and a section "
           "Status line disagreeing with its index reported through main(), a 'Yours:' cell, an agreeing Status line "
-          "and a later history Status line not; HK-57: a merged ◐ or ☐ row with no PR open reported, cleared by Verify "
+          "and a later history Status line not; HK-57: a merged in-progress or not-started row with no PR open reported, cleared by Verify "
           "after, More to ship, a 'Yours:' cell or an open PR, an old or missing PR map said; mutation arms: silent "
           "with the check off, with status_errors off and with stale_errors off, loud with More to ship ignored)")
 
