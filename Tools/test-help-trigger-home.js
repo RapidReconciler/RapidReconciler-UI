@@ -16,11 +16,14 @@
  *   T1  on Home the "?" lands in an element home.html does not hide
  *   T2  ...and that element is Home's bottom controls bar, #homeActions
  *   T3  a page with no [data-help-host] still gets it in .app-header, as before (the other pages are unchanged)
+ *   T5  UI-285: a page whose help the AI panel shows (<body data-help-trigger="ai">, the Data Refresh page) draws no
+ *       "?"; the same page without the attribute does (the control)
  *   T4  walkthrough step 5 names the bottom corner the "?" renders in, derived from home.html's stylesheet. It used
  *       to assert the words "bottom right", which passed while the "?" sat bottom LEFT (owner, 2026-10-29).
  *
- * THREE MUTATION CONTROLS: data-help-host removed from home.html (must redden T1 and T2), help-sidebar.js
- * ignoring [data-help-host] (must redden T1 and T2), and the controls row packed to the right (must redden T4).
+ * FOUR MUTATION CONTROLS: data-help-host removed from home.html (must redden T1 and T2), help-sidebar.js
+ * ignoring [data-help-host] (must redden T1 and T2), the controls row packed to the right (must redden T4), and
+ * help-sidebar.js ignoring data-help-trigger (must redden T5).
  */
 'use strict';
 const fs = require('fs');
@@ -31,6 +34,7 @@ const ROOT = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 const SIDEBAR = read('Tools/help-sidebar.js');
 const HOME = require('./page-source').readPage('RRV8/home.html');   // home-frame.css inlined where it is linked (UI-240)
+const REFRESH = read('RRV8/admin-data-refresh.html');
 
 // The selectors help-sidebar.js asks for when it places the "?".
 const ANCHORS = ['[data-help-host]', '.topbar-home', '.app-header', '.tx-scope-band, .cxv-scope-band'];
@@ -92,11 +96,19 @@ function pageModel(html) {
   return els;
 }
 
-function mount(sidebarSrc, html) {
+// The attributes on a page's own <body> tag.
+function bodyAttrs(html) {
+  const tag = (html.replace(/<!--[\s\S]*?-->/g, '').match(/<body\b[^>]*>/) || [''])[0];
+  const a = {};
+  for (const m of tag.matchAll(/\s([a-z-]+)(?:="([^"]*)")?/g)) a[m[1]] = m[2] === undefined ? '' : m[2];
+  return a;
+}
+
+function mount(sidebarSrc, html, attrs) {
   const els = pageModel(html);
   const doc = {
     readyState: 'complete',
-    body: new El('body', { 'data-help-glossary': 'home' }),
+    body: new El('body', attrs || { 'data-help-glossary': 'home' }),
     documentElement: new El('html'),
     createElement: (t) => new El(t),
     querySelector: (sel) => els[sel] || null,
@@ -140,6 +152,13 @@ function runCases(sidebarSrc, homeHtml) {
   check('T2 Home: that element is the bottom controls bar #homeActions', home.parent ? home.parent.getAttribute('id') : null, 'homeActions');
   const other = mount(sidebarSrc, '<style>.app-header { display: flex; }</style><header class="app-header"></header>');
   check('T3 a page with no data-help-host keeps the ? in .app-header', other.parent ? other.parent.className : null, 'app-header');
+  // UI-285 (owner 2026-12-20, the Data Refresh page): "the home and help pills can be removed". Its help doc stays
+  // named for the AI panel; help-sidebar.js draws no "?" for it. The control is the same page without the attribute.
+  const ra = bodyAttrs(REFRESH);
+  if (!ra['data-help-src']) { console.log('HARNESS BROKEN: the Data Refresh page names no help doc'); process.exit(1); }
+  const plain = Object.assign({}, ra); delete plain['data-help-trigger'];
+  check('T5 Data Refresh: no ? (its help is the AI panel\'s); without data-help-trigger="ai" it gets one',
+    [ra['data-help-trigger'], !!mount(sidebarSrc, REFRESH, ra).btn, !!mount(sidebarSrc, REFRESH, plain).btn], ['ai', false, true]);
   // T4 used to assert the literal words "bottom right". That checked the author's guess, not the page: the bar is a
   // full-width row packed from the left and the "?" carries no `order`, so it renders bottom LEFT (owner's
   // screenshots, 2026-10-29). Now the side is derived from home.html's own stylesheet and step 5 must name it.
@@ -168,9 +187,10 @@ function arm(label, want, sidebarSrc, homeHtml) {
   console.log('  ' + (ok ? 'ok  ' : 'FAIL') + '  arm reddened ' + (got.join(',') || 'nothing') + '; needed ' + want);
 }
 if (shippedFailures === 0) {
-  arm('data-help-host removed from home.html', 'T1,T2', SIDEBAR, HOME.replace(' data-help-host data-ai-host>', ' data-ai-host>'));
+  arm('data-help-host removed from home.html', 'T1,T2', SIDEBAR, HOME.replace(' data-help-host>', '>'));
   arm('help-sidebar.js ignores data-help-host', 'T1,T2', SIDEBAR.replace("document.querySelector('[data-help-host]')", 'null'), HOME);
   arm('the controls row is packed to the right', 'T4', SIDEBAR, HOME.replace('.home-actions { position: fixed;', '.home-actions { justify-content: flex-end; position: fixed;'));
+  arm('help-sidebar.js ignores data-help-trigger', 'T5', SIDEBAR.replace("getAttribute('data-help-trigger') === 'ai'", 'false'), HOME);
 }
 
 const total = shippedFailures + armFailures;

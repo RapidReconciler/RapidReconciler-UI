@@ -48,8 +48,7 @@ function run(config, home, reviews, verdict) {
     esc: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     activeDb: () => ({ n: 'RapidReconciler_Prod_V8' }),
     aiOrViewBtn: () => '<a class="alh-act ai">AI</a>',
-    _ccyAmt: (ccy, v) => '$' + Number(v).toFixed(2),
-    _bandHelpHtml: () => ''
+    _ccyAmt: (ccy, v) => '$' + Number(v).toFixed(2)
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);

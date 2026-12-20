@@ -70,6 +70,22 @@
 
   function general(page) { return GENERAL[page] || GENERAL['']; }
 
+  // UI-285 (owner 2026-12-20): "Not all suggested questions need to call AI. For example, What does this page do? can
+  // be answered by displaying what was previously opened by the help icon. We can keep token usage down this way."
+  // A page that names its help doc (<body data-help-src>, the doc its "?" opened) answers that question with the doc
+  // itself, no AI call; a page with no doc still asks AI.
+  var HELP_Q = 'What does this page do?';
+  function helpSource() {
+    var b = document && document.body;
+    var src = b && b.getAttribute ? String(b.getAttribute('data-help-src') || '').trim() : '';
+    if (!src) return null;
+    return { src: src, title: (b.getAttribute('data-help-title') || '').trim() || pageTitle() };
+  }
+  function isHelpQuestion(q) {
+    var norm = function (s) { return String(s || '').trim().toLowerCase().replace(/[\s?.!]+$/, ''); };
+    return norm(q) === norm(HELP_Q);
+  }
+
   // The AI feature the default question path runs under: 'ask' (University answers, decision 6) unless the page
   // names another. The admin pages and Home's admin view name 'admin' (decision 8). A function is read at ask time,
   // because Home's view changes under one producer.
@@ -94,8 +110,11 @@
       seen[t.toLowerCase()] = 1;
       out.push({ text: t, feature: (s.feature || 'ask') });
     });
-    var g = general(page);
-    if (!seen[g.toLowerCase()]) out.push({ text: g, feature: 'ask', general: true });
+    var g = general(page), help = helpSource();
+    if (!seen[g.toLowerCase()]) { out.push({ text: g, feature: 'ask', general: true }); seen[g.toLowerCase()] = 1; }
+    // UI-285: the page's help, shown in the panel without an AI call, on every page that has a help doc.
+    if (help && !seen[HELP_Q.toLowerCase()]) out.push({ text: HELP_Q, feature: 'help', general: true });
+    out.forEach(function (s) { if (help && isHelpQuestion(s.text)) { s.feature = 'help'; s.help = true; } });
     return out;
   }
 
@@ -143,6 +162,9 @@
   function ask(question) {
     var q = String(question == null ? '' : question).trim();
     if (!q) return Promise.resolve({ ok: false, why: 'Type a question first.' });
+    // UI-285: "What does this page do?" on a page with a help doc is the doc, not an AI call (typed or picked).
+    var help = isHelpQuestion(q) ? helpSource() : null;
+    if (help) return Promise.resolve({ ok: true, text: '', slugs: [], prompt: '', help: help });
     // A producer's ask may return nothing for a view it has no builder for (Home's admin view); that view then takes
     // the default path, like a page with no producer.
     var run;
@@ -162,5 +184,6 @@
 
   window.RRV8.aiContext = { register: register, changed: changed, current: current, suggestions: suggestions,
                             ask: ask, feature: featureOf, GENERAL: GENERAL, MAX_SPECIFIC: MAX_SPECIFIC,
+                            HELP_Q: HELP_Q, helpSource: helpSource,
                             _defaultPrompt: defaultPrompt };
 })();

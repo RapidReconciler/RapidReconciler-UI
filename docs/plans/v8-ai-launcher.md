@@ -214,11 +214,36 @@ is deleting branches, not designing replacements. Nothing on a page is AI-writte
 this, so the "this line is computed, not written by the AI" note
 (`AI_OFF_LEAD_NOTE`) and every sparkle on computed content go too.
 
-**Launcher position:** bottom-right corner on every page. On Home and transit it is the
-last item of the fixed bottom bar (`#homeActions`, where the level picker sat); on the
-other pages, which have no bottom bar, it floats alone in the same corner and the page
-gets bottom padding so it never covers the last grid row. It opens the shared right
-drawer, and the drawer's reflow carries it left with the page edge.
+**Launcher position:** bottom-right corner on every page, Home and transit included
+(UI-285, owner 2026-12-20: "right justified and in the same place on all the screens";
+until then Home and transit put it at the end of the fixed bottom bar, `#homeActions`,
+which left it beside View). It floats alone in the corner and the page gets bottom
+padding so it never covers the last grid row; a help "?" floating in that corner moves
+above it. It opens the shared right drawer, and while either drawer is open it keeps to
+the page's right edge, left of the drawer.
+
+**Panel head (UI-285):** the AI gradient, the launcher's blue running into violet, with
+white type. **No Home band carries a Help button now** (same ruling: "The suggestions are
+appropriate for this panel. This means we can remove the help pills from the bands"; the
+analyst's and accountant's icon "?" followed: "Remove them too"). The walkthrough rail's
+card keeps its Help pill (`_railHelpHtml`), which opens the same `#hb-<kind>` section.
+
+**Not every suggestion calls AI (UI-285, owner 2026-12-20: "What does this page do? can be
+answered by displaying what was previously opened by the help icon. We can keep token
+usage down this way").** On a page whose `<body>` names a help doc (`data-help-src`),
+`ai-context.js` adds "What does this page do?" to the suggestions, and asking it, picked
+or typed, answers with that doc in the panel: the `?embed=1` single-section view the "?"
+opened, with an "Open in a new tab" link, no AI call and no "What was sent". A page with
+no help doc (Home is a glossary page) still sends the question to AI. Other questions
+that a page's own content answers can take the same path: give the suggestion a source
+and answer it in `ask()` before the producer is called.
+
+**A page can drop its "?" for the panel.** `<body data-help-trigger="ai">` tells
+`help-sidebar.js` to draw no circle while `data-help-src` still names the doc for the
+panel. Data Refresh is the first (owner: "On this particular page the home and help
+pills can be removed"), and it lost its Home pill too. It has no topbar, so `sidebar.js`
+adds no Home link either: the way back is the browser's Back, since Home's Data loads row
+opens it in the same tab.
 
 **Automatic reads run when the panel opens, not on page load.** Today seven surfaces call
 the AI on every render, whether anyone reads the answer or not. The launcher's badge

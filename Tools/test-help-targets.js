@@ -29,7 +29,8 @@ const ROOT = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 
 const pages = fs.readdirSync(path.join(ROOT, 'RRV8')).filter((f) => f.endsWith('.html'))
-  .filter((f) => /\sdata-help-src="/.test(read('RRV8/' + f))).map((f) => 'RRV8/' + f);
+  // A literal target, not a script template (home.html's rail card builds data-help-src="' + ... at run time).
+  .filter((f) => /\sdata-help-src="(?!'\s*\+)/.test(read('RRV8/' + f))).map((f) => 'RRV8/' + f);
 // 19 when UI-259 shipped; 17 since UI-261 deleted the Report Engine and Variance Source pages.
 if (pages.length < 17) { console.log('HARNESS BROKEN: found ' + pages.length + ' pages with data-help-src, expected at least 17'); process.exit(1); }
 
@@ -41,13 +42,16 @@ function check(name, ok, detail) {
 }
 
 console.log('H1 every V8 help "?" shows one section of a file that exists (' + pages.length + ' pages)');
-// A page's triggers: the "?" (<body data-help-src>) or a legacy .help-pill, and every band's .band-help pill
-// (Administrator Home, 2026-11-25). A page with band pills and no "?" target is checked on its pills alone.
+// A page's triggers: the "?" (<body data-help-src>) or a legacy .help-pill, and any .band-help button in its markup.
+// UI-285 (owner 2026-12-20) took the Help off every band, the administrator's pills and the analyst's and accountant's
+// icons, so the band loop below finds none today; the walkthrough rail's card builds its pill in script
+// (_railHelpHtml), which test-rail.js checks. A page with band buttons and no "?" target is checked on them alone.
 let bandPills = 0;
 for (const p of pages) {
   const html = read(p);
-  const band = [...html.matchAll(/<button\b[^>]*\bclass="band-help"[^>]*>/g)]
-    .map((m) => (m[0].match(/\sdata-help-src="([^"]*)"/) || [])[1]).filter(Boolean);
+  const band = [...html.matchAll(/<button\b[^>]*\bclass="band-help(?: [^"]*)?"[^>]*>/g)]
+    .map((m) => (m[0].match(/\sdata-help-src="([^"]*)"/) || [])[1])
+    .filter((s) => s && !/'\s*\+/.test(s));   // not the template the rail card builds its pill from (_railHelpHtml)
   bandPills += band.length;
   const hasMain = /<body\b[^>]*\sdata-help-src="/.test(html) || /<button\b[^>]*\bclass="help-pill"[^>]*\sdata-help-src="/.test(html);
   const runs = (hasMain || !band.length ? [undefined] : []).concat(band);
@@ -58,8 +62,12 @@ for (const p of pages) {
       r.error || (!r.landed ? 'the anchor is not in the section the panel shows' : 'shows only ' + (r.text || '').length + ' characters'));
   }
 }
-// The Administrator Home has five bands, each with a Help pill. Zero here means the pattern above stopped matching.
-if (bandPills < 5) { console.log('HARNESS BROKEN: found ' + bandPills + ' band Help pills, expected at least 5'); process.exit(1); }
+// UI-285: no page's markup carries a band Help button. The control is the rail's template in home.html, which the
+// same pattern must find, so a zero here is a measurement and not a pattern that stopped matching.
+const BAND_RE = /<button\b[^>]*\bclass="band-help(?: [^"]*)?"[^>]*>/g;
+const railTemplate = [...read('RRV8/home.html').matchAll(BAND_RE)].filter((m) => /data-help-src="'\s*\+/.test(m[0])).length;
+if (railTemplate !== 1) { console.log('HARNESS BROKEN: the band Help pattern found ' + railTemplate + ' rail templates in home.html, expected 1'); process.exit(1); }
+check('H1 no band carries a Help button: the AI panel\'s suggestions replace them (UI-285)', bandPills === 0, 'found ' + bandPills);
 
 // ---------------------------------------------------------------------------------------------------------------
 // H2/H3/H4 per rewritten page. `labels` are read OUT OF THE PAGE (or a file it loads) by a stable selector, so a

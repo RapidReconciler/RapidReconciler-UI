@@ -7,7 +7,9 @@
   schedule. This page lets an admin kick one off on demand (POST
   jobs/refresh/start) and guards against a second launch while one is running
   (409 from the agent). Surfaces the SQL Server Agent-stopped fix. Admin-gated
-  server-side. Admin-page standard chrome: floating Home button + help "?" circle.
+  server-side. Since UI-285 it also shows the Data loads checks (why Home's band
+  says Data loads has an issue), and it has no Home button or help "?": the AI
+  launcher is its only chrome, and its panel shows this page's help.
   =============================================================================
 -->
 <html lang="en">
@@ -26,6 +28,8 @@
 <script src="ai-docs.js"></script>
 <script src="ai-context.js"></script>
 <script src="sidebar.js"></script>
+<!-- UI-285: the Data loads card reads the same verdicts as the Troubleshooting page and Home's band. -->
+<script src="troubleshooting-rules.js"></script>
 <script defer src="../Tools/help-sidebar.js"></script>
 <style>
   /* Shared admin-page chrome (palette, wash, Home button, page shell, cards)
@@ -52,22 +56,34 @@
   .gate-notice.halt-notice { background:var(--red-pale); border-color:var(--red); }
   .gate-notice.halt-notice svg { color:var(--red); }
   body.is-gated #js-tool { display:none; }
+  /* UI-285: the Data loads card, one check per row as on the Troubleshooting page (admin-troubleshooting.html .check). */
+  .card-head .loads-all { margin-left:auto; font-size:13px; font-weight:600; color:var(--blue); text-decoration:none; }
+  .card-head .loads-all:hover { text-decoration:underline; }
+  .card-head { display:flex; align-items:center; gap:12px; }
+  .checks { list-style:none; margin:0; padding:0; }
+  .check { display:grid; grid-template-columns:14px minmax(150px, 210px) 1fr; gap:4px 14px; padding:13px 18px; border-top:1px solid var(--rule); align-items:baseline; }
+  .check:first-child { border-top:none; }
+  .check-dot { width:10px; height:10px; border-radius:50%; background:var(--text-muted); align-self:center; }
+  .check[data-state="ok"]   .check-dot { background:var(--green); }
+  .check[data-state="warn"] .check-dot { background:var(--amber); }
+  .check[data-state="fail"] .check-dot { background:var(--red); }
+  .check-label { font-family:'Source Sans 3',sans-serif; font-weight:700; font-size:14.5px; color:var(--navy); }
+  .check-fact { color:var(--text); font-size:14px; }
+  .check-do { grid-column:3; font-size:13.5px; color:var(--text); background:var(--bg-soft); border-left:3px solid var(--amber); padding:7px 11px; border-radius:0 6px 6px 0; margin-top:4px; }
+  .check[data-state="fail"] .check-do { border-left-color:var(--red); }
+  .check-do b { color:var(--navy); }
+  .checks-msg { padding:13px 18px; font-size:13.5px; color:var(--text-soft); }
+  @media (max-width:640px) { .check { grid-template-columns:14px 1fr; } .check-fact, .check-do { grid-column:2; } }
 </style>
 <link href="ai-launcher.css" rel="stylesheet">
 <script defer src="ai-launcher.js"></script>
 </head>
-<body data-help-src="../RRUniversity/administrator-start-here.html#data" data-help-title="Data refresh">
+<!-- UI-285 (owner 2026-12-20, this page's screenshot): "On this particular page the home and help pills can be
+     removed." The page's help doc stays named here: the AI panel shows it for "What does this page do?"
+     (ai-context.js), and data-help-trigger="ai" tells help-sidebar.js to draw no "?" of its own. -->
+<body data-help-src="../RRUniversity/administrator-start-here.html#data" data-help-title="Data refresh" data-help-trigger="ai">
 
 <div class="app">
-
-  <!-- Floating chrome: Home + the help "?" (injected next to it by help-sidebar.js
-       via the .topbar-home hook class). These two are the page's only chrome. -->
-  <div class="corner-chrome">
-    <a class="home-fab topbar-home" href="home.html" title="Back to Home">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>
-      Home
-    </a>
-  </div>
 
   <div class="toast" id="js-toast" role="status" aria-live="polite"></div>
 
@@ -103,6 +119,13 @@
       <div id="js-tool">
 
         <div class="fetch-error" id="js-fetch-error" role="alert">Couldn&rsquo;t reach the data service &mdash; <span id="js-fetch-error-msg"></span></div>
+
+        <!-- UI-285 (owner 2026-12-20): Home's "Data loads: 1 issue" opens this page, and nothing here said what the
+             issue was. The Data loads checks, worst first, each with what was found and what to do. -->
+        <div class="card" id="js-loads-card">
+          <div class="card-head"><span class="card-title">Data loads</span><a class="loads-all" href="admin-troubleshooting.html">All checks &rarr;</a></div>
+          <ul class="checks" id="js-loads" aria-live="polite"><li class="checks-msg">Checking the data loads&hellip;</li></ul>
+        </div>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z"/><path d="M12 8v5M12 16h.01"/></svg>
@@ -191,8 +214,43 @@
   // Close the page loudly. `id` names one of the halt notices in the markup.
   function haltPage(id) { document.body.classList.add('is-gated'); const el = $(id); if (el) el.classList.add('is-visible'); }
 
+  // ---- UI-285: the Data loads checks (owner 2026-12-20: Home said "Data loads: 1 issue" and this page, where that
+  // row leads, said nothing about it). Same read and same verdicts as the Troubleshooting page and Home's band:
+  // GET admin/troubleshooting through RRV8.troubleshooting, Data loads area only, worst first.
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function renderLoads(rows) {
+    const TS = window.RRV8 && window.RRV8.troubleshooting;
+    const order = rows.slice().sort(function (a, b) { return TS.RANK[a.state] - TS.RANK[b.state]; });
+    $('js-loads').innerHTML = order.map(function (r) {
+      return '<li class="check" data-state="' + esc(r.state) + '" data-key="' + esc(r.key) + '">'
+        + '<span class="check-dot" aria-hidden="true"></span>'
+        + '<span class="check-label">' + esc(r.label) + '</span>'
+        + '<span class="check-fact">' + esc(r.fact) + '</span>'
+        // `todo` is troubleshooting-rules.js's own copy (it may carry <b>); the agent's text is in `fact`, escaped.
+        + (r.state !== 'ok' && r.todo ? '<span class="check-do"><b>What to do:</b> ' + r.todo + '</span>' : '')
+        + '</li>';
+    }).join('');
+  }
+  function loadsMessage(text) { $('js-loads').innerHTML = '<li class="checks-msg">' + esc(text) + '</li>'; }
+  let _loadsGen = 0;
+  function loadLoads() {
+    const TS = window.RRV8 && window.RRV8.troubleshooting;
+    if (!TS) { loadsMessage('The data load checks did not run: part of this page did not load. Reload the page.'); return; }
+    const gen = ++_loadsGen, t0 = performance.now();
+    rrFetch('admin/troubleshooting').then(function (data) {
+      if (gen !== _loadsGen) return;
+      const rows = TS.rows(data || {}, Math.round(performance.now() - t0)).filter(function (r) { return r.area === 'Data loads'; });
+      if (rows.length) renderLoads(rows); else loadsMessage('No data load checks came back. Open All checks to run them.');
+    }).catch(function (err) {
+      if (gen !== _loadsGen) return;
+      loadsMessage('Couldn’t read the data load checks. ' + fetchErrText('admin/troubleshooting', err));
+    });
+  }
+
   let _running = false;
   function setRunning(on) {
+    // A refresh that was running and has stopped changes what the checks say: read them again.
+    if (_running && !on) loadLoads();
     _running = on;
     const btn = $('js-refresh');
     btn.disabled = on;
@@ -265,6 +323,7 @@
     if (_adm === false) { document.body.classList.add('is-gated'); $('js-gate').classList.add('is-visible'); return; }
     if (_adm !== true) { haltPage('js-halt-claim'); return; }
     $('js-refresh').addEventListener('click', doRefresh);
+    loadLoads();
     checkJob();
     setInterval(checkJob, 15000);
   }

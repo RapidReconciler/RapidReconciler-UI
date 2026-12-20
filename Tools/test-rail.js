@@ -29,10 +29,10 @@
  *   A1  the accountant's company cards: marked complete clear, out of balance attn, the analyst's open
  *   H1  every band kind has a Help section in the guide, and the guide is current with BAND_GUIDE
  *   H2  every kind's Read more is on the ai-docs.js list and is a real file
- *   H3  every band kind the page names (data-band, _bandHelpHtml, #hb-) is a BAND_GUIDE kind; every tab has a
+ *   H3  every band kind the page names (data-band, #hb-) is a BAND_GUIDE kind; every tab has a
  *       panel in the markup and an intro
- *   P1  help-sidebar.js: a band's ? painted AFTER the panel loaded opens its section; again closes it; the
- *       click never reaches the band head it sits in
+ *   P1  help-sidebar.js: the rail card's Help pill painted AFTER the panel loaded opens its band's section; again
+ *       closes it; the click never reaches the element it sits in (the bands carry no Help since UI-285)
  *
  * FOUR MUTATION CONTROLS: step 1 counting open bands as needing attention (must redden S1 only), the
  * hidden-part skip dropped (B1 only), help-sidebar wiring band buttons once at load (P1 only), and a Help
@@ -216,7 +216,7 @@ function page(opts) {
     + '\nfunction _ccyAmt(c, n) { return "$" + Number(n).toLocaleString("en-US"); } function money(n) { return "$" + n; }'
     + '\nvar _acctData = null, _analystSoloCo = SOLO, _coNames = NAMES;'
     + '\n' + (opts.engine || ENGINE_SRC) + '\n' + ROWS_SRC + '\n' + MARKER_SRC
-    + '\nthis.api = { renderWalkRail, _railReadBands, _railSteps, _bandHelpHtml, _railChipsSet, _wlBandAttrs, _wlBandLine,'
+    + '\nthis.api = { renderWalkRail, _railReadBands, _railSteps, _railHelpHtml, _railChipsSet, _wlBandAttrs, _wlBandLine,'
     + ' _analystInlineRow, _analystClearedHtml, _bandStateFromMarker, BAND_GUIDE, RAIL_TABS, RAIL_INTRO, RAIL_DOC, SUBVIEWS,'
     + ' at: function () { return _railAt; } };', ctx);
   ctx.doc = doc;
@@ -263,8 +263,9 @@ runB1();
   const bands = A._railReadBands(host);
   check('B2 Data Health rows: attention attn, could-not-run open, explained clear, (map index ignored) attn, cleared clear; markers give open / attn',
     [bands.map((b) => b.key + ':' + b.state), bands[0].line, roll.getAttribute('data-band-state'), model.getAttribute('data-band-state'),
-      host.querySelectorAll('.band-help.is-icon').length],
-    [['uom:attn', 'frozen:open', 'glclass:clear', 'multicost:attn', 'cleared:clear'], '3 items', 'open', 'attn', 5]);
+      host.querySelectorAll('.band-help').length],
+    // UI-285: the rows carry no Help button (the AI panel's suggestions replace them).
+    [['uom:attn', 'frozen:open', 'glclass:clear', 'multicost:attn', 'cleared:clear'], '3 items', 'open', 'attn', 0]);
 }
 {
   const p = page();
@@ -277,10 +278,11 @@ runB1();
   const audit = real.querySelector('#acctAudit'); audit.hidden = false;
   const perp = real.querySelector('#acctPerpetual'); perp.hidden = false;
   const rpt = real.querySelector('#analystReports'); rpt.hidden = false;
-  check('B3 the real markup: Tools, On Hand, Audit Center and Reports bands are steps, each with its Help',
+  // UI-285 (owner 2026-12-20, "Remove them too"): the bands carry no Help button; the rail card has one per step.
+  check('B3 the real markup: Tools, On Hand, Audit Center and Reports bands are steps, none with a Help button',
     [kinds('analystTools'), helps('analystTools'), kinds('acctPerpetual'), helps('acctPerpetual').sort(), kinds('acctAudit'), helps('acctAudit'), kinds('analystReports'), helps('analystReports')],
-    [['tool-service', 'tool-fiscal', 'tool-reload-cardex'], ['hb-tool-service', 'hb-tool-fiscal', 'hb-tool-reload-cardex'],
-      ['perp-contrib', 'perp-resid', 'perp-grid'], ['hb-perp-contrib', 'hb-perp-grid', 'hb-perp-resid'], ['audit'], ['hb-audit'], ['rpt-batch'], ['hb-rpt-batch']]);
+    [['tool-service', 'tool-fiscal', 'tool-reload-cardex'], [],
+      ['perp-contrib', 'perp-resid', 'perp-grid'], [], ['audit'], [], ['rpt-batch'], []]);
 }
 
 // ---------------------------------------------------------------- S / R: the rail
@@ -405,7 +407,7 @@ runH1(GUIDE);
 }
 {
   const A = page().api;
-  const named = new Set([...HOME.matchAll(/data-band="([\w-]+)"/g), ...HOME.matchAll(/_bandHelpHtml\('([\w-]+)'/g), ...HOME.matchAll(/#hb-([\w-]+)"/g)].map((m) => m[1]));
+  const named = new Set([...HOME.matchAll(/data-band="([\w-]+)"/g), ...HOME.matchAll(/#hb-([\w-]+)"/g)].map((m) => m[1]));
   const tabs = [];
   Object.keys(A.RAIL_TABS).forEach((role) => Object.keys(A.RAIL_TABS[role]).forEach((sv) => tabs.push([role, sv, A.RAIL_TABS[role][sv]])));
   const svs = (role) => A.SUBVIEWS[role].map((t) => t.k);
@@ -426,7 +428,7 @@ function runP1(sidebarSrc) {
   doc.getElementById('head').addEventListener('click', () => { headClicks++; });
   vm.runInNewContext(sidebarSrc, { window: { RRV8: { GLOSSARY: '- MODEL DMAAI TABLE [ON=home]: the routing.' }, addEventListener() {}, dispatchEvent() {} }, CustomEvent: function () {}, document: doc, console });
   // Painted after the panel loaded, the way every Home band is.
-  doc.getElementById('head').innerHTML = page().api._bandHelpHtml('acct-co', 'Acme (Co 100)');
+  doc.getElementById('head').innerHTML = page().api._railHelpHtml('acct-co', 'Acme (Co 100)');
   const btn = doc.querySelector('.band-help');
   dispatch(doc, btn.querySelector('svg') || btn);
   const frame = doc.querySelector('.help-drawer-frame'), drawer = doc.querySelector('.help-drawer');
