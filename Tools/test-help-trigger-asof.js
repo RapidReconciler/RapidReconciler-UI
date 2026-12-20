@@ -51,8 +51,9 @@ const pageLabels = (html) => {
   grab(/id="js-uom-conv-btn"[\s\S]*?<span>([^<]+)<\/span>/);
   grab(/id="js-analyze-frozen-cost-btn"[\s\S]*?<span>([^<]+)<\/span>/);
   grab(/id="js-analyze-gl-class-btn"[\s\S]*?<span>([^<]+)<\/span>/);
-  grab(/class="asof-ai-hero-title">([^<]+)</);
-  for (const m of html.matchAll(/class="asof-ai-chip" data-asof-ask="[a-z]+">([^<]+)</g)) out.push(m[1].trim());
+  // UI-284: the AI card left the page; its two questions are the AI panel's suggestions (ASOF_Q).
+  grab(/const ASOF_Q = \{ trend: '([^']+)'/);
+  grab(/const ASOF_Q = \{[^}]*calc: '([^']+)'/);
   grab(/class="fp-opt-title">([^<]+)</);
   grab(/id="lot-detail-pill"[\s\S]*?<span>([^<]+)<\/span>\s*<\/button>/);
   grab(/id="grid-export-btn"[\s\S]*?<span>([^<]+)<\/span>/);
