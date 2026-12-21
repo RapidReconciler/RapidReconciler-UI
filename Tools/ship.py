@@ -1321,6 +1321,104 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     return True, lines
 
 
+# --------------------------------------------------------------------------- VLC-460: the VALC band's Preview
+
+# VLC-460 (owner 2026-12-21: "Since the dev page is local, why do I need torelease anything to see the changes? Can't
+# we just update locally first, let me approve it for relase?"). The dev VALC is rebuilt from the main clone, which a
+# queued branch reaches only when a Release merges it. So this keeps Batch 1 merged onto origin/main, exactly as
+# VALC's Release merges it, in a worktree of its own, and records what it holds in PREVIEW_FILE. The band's Preview
+# rebuilds the dev VALC from that tree (rebuild-restart-valc.ps1 -Source): no PR, no Actions minutes. Git runs here,
+# as the owner; the SYSTEM rebuild only compiles. VALC: ValcPreviewService reads the file; keep the keys in step.
+PREVIEW_DIR = STATE_DIR / "valc-preview"
+PREVIEW_FILE = STATE_DIR / "valc-preview.json"
+VALC_MIGRATIONS = "src/main/resources/db/migration/"
+
+
+def write_preview(rec):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = PREVIEW_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rec, indent=1), encoding="utf-8")
+    os.replace(str(tmp), str(PREVIEW_FILE))
+
+
+def prepare_preview(path=None, fetch=False):
+    """Keeps PREVIEW_DIR at origin/main + Batch 1 -> one line saying what it did. Never raises."""
+    try:
+        return _prepare_preview(Path(path) if path else WORKSPACE / "RapidReconciler-Valc", fetch)
+    except Exception as e:
+        return "preview: ERROR %s" % e
+
+
+def _prepare_preview(path, fetch):
+    batches = queue_batches(load_queue())
+    if not batches:
+        if PREVIEW_FILE.exists():
+            PREVIEW_FILE.unlink()
+        return "preview: nothing queued"
+    if fetch:
+        git(path, "fetch", "-q", "origin", timeout=300)
+    name, es = batches[0]
+    want = [{"branch": e["branch"], "sha": e["sha"]} for e in es]
+    rows = []
+    for e in es:
+        for r in e.get("rows") or []:
+            if r not in rows:
+                rows.append(r)
+    main = git_out(path, "rev-parse", "origin/main")
+    try:
+        old = json.loads(PREVIEW_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        old = None
+    if (old and old.get("entries") == want and old.get("main") == main
+            and (not old.get("ok") or git_out(PREVIEW_DIR, "rev-parse", "HEAD") == old.get("head"))):
+        return "preview: Batch 1's tree is current (%s)" % name
+    # The SYSTEM rebuild may be compiling this very tree.
+    if rebuild_building():
+        return "preview: a VALC rebuild is running, so Batch 1's tree is left as it is"
+    rec = {"ok": False, "batch": name, "entries": want, "rows": rows, "main": main, "tree": str(PREVIEW_DIR),
+           "migrations": [], "written": now_utc().isoformat()}
+    if not (PREVIEW_DIR / ".git").exists():
+        git(path, "worktree", "prune")
+        rc, out, err = git(path, "worktree", "add", "-q", "--detach", str(PREVIEW_DIR), "origin/main", timeout=600)
+        if rc != 0:
+            rec["why"] = "could not make the preview worktree: %s" % first_line(err or out)
+            write_preview(rec)
+            return "preview: " + rec["why"]
+    else:
+        git(PREVIEW_DIR, "merge", "--abort")
+        rc, out, err = git(PREVIEW_DIR, "checkout", "-q", "--detach", "--force", "origin/main", timeout=600)
+        if rc != 0:
+            rec["why"] = "could not reset the preview worktree to origin/main: %s" % first_line(err or out)
+            write_preview(rec)
+            return "preview: " + rec["why"]
+        git(PREVIEW_DIR, "clean", "-fdq")   # not -x: target\ (the SYSTEM build's) stays, and its clean empties it
+    left = []
+    for e in es:
+        b, s = e["branch"], e["sha"]
+        if git_out(PREVIEW_DIR, "cat-file", "-e", s + "^{commit}") is None:
+            left.append("%s (its queued commit %s is not on origin)" % (b, s[:8]))
+            continue
+        bases = (git_out(PREVIEW_DIR, "merge-base", "--all", "HEAD", s) or "").split()
+        if len(bases) > 1:
+            left.append("%s (%d merge bases, which GitHub's merge refuses)" % (b, len(bases)))
+            continue
+        rc, out, err = run(["git", "-C", str(PREVIEW_DIR)] + GIT_IDENT + ["merge", "--no-edit", "-q", s], timeout=300)
+        if rc != 0:
+            git(PREVIEW_DIR, "merge", "--abort")
+            left.append("%s (it conflicts with main or a branch merged before it)" % b)
+    if left:
+        rec["why"] = "VALC's Release would leave out " + "; ".join(left)
+        write_preview(rec)
+        return "preview: " + rec["why"]
+    added = git_out(PREVIEW_DIR, "diff", "--name-only", "--diff-filter=A", "origin/main", "HEAD", "--", VALC_MIGRATIONS)
+    rec.update(ok=True, head=git_out(PREVIEW_DIR, "rev-parse", "HEAD"),
+               migrations=[l.rsplit("/", 1)[-1] for l in (added or "").splitlines() if l.strip()])
+    write_preview(rec)
+    return "preview: Batch 1 (%s: %s) is ready to preview at %s%s" % (
+        name, ", ".join(rows) or "no rows", rec["head"][:8],
+        "; it adds a migration, so VALC will not preview it" if rec["migrations"] else "")
+
+
 def cmd_queue_branch(args, path, repo, branch, commits, sha):
     """`ship` in a queued repo: push the branch, open NO pull request (so no build), and queue it for VALC's Release."""
     existing, err = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, repo), "--head", branch, "--state", "open",
@@ -1406,6 +1504,7 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
     say("Queued %s @ %s in batch %s: %s%s. No pull request, so no build." % (
         branch, sha[:7], batch, title, "" if rows else " (it names no row ID; it counts as one row)"))
     say(queue_summary(entries, now_utc()))
+    say(prepare_preview(path))
     say("The session is done: VALC's Release merges the queue as one PR, and the sync task deletes this branch and "
         "reports the worktree once that PR merges.")
     return 0
@@ -1420,6 +1519,7 @@ def cmd_queue(args):
         say("Dropped %s from the queue." % args.drop if n else "%s was not queued." % args.drop)
         if n:
             say("Its branch is still on origin; ship it again, or delete it, as the row needs.")
+            say(prepare_preview())
     entries = load_queue()
     for i, (name, es) in enumerate(queue_batches(entries)):
         say("Batch %d: %s%s" % (i + 1, name, "  (ships next)" if i == 0 else ""))
@@ -1647,6 +1747,8 @@ def sync(only=None, dry_run=False, quiet=False):
                 write_row_prs()
             except Exception as e:
                 log.append("  row-prs: ERROR %s" % e)
+            # VLC-460: Batch 1's tree for the VALC band's Preview, after the fetch above. Never raises.
+            log.append("  " + prepare_preview())
         if not dry_run:
             append_log(log)
             # A one-repo run (after a ship) merges into the last full state rather than replacing it.
@@ -2091,6 +2193,58 @@ def self_test():
               batch_tree_check(w, [], sp, "p", bt / "batch", after=[("a", sa)])[0], True)
         check("batch test: the throwaway worktree is removed",
               ((bt / "batch").exists(), len(g("worktree", "list").splitlines())), (False, 1))
+
+        # --- VLC-460: Batch 1's tree for the VALC band's Preview, on the same repo
+        global PREVIEW_DIR, PREVIEW_FILE, VALC_REBUILD_STATUS   # QUEUE_FILE and QUEUE_LOCK are declared above
+        real_pv = (PREVIEW_DIR, PREVIEW_FILE, QUEUE_FILE, QUEUE_LOCK, VALC_REBUILD_STATUS)
+        PREVIEW_DIR, PREVIEW_FILE = bt / "valc-preview", bt / "valc-preview.json"
+        QUEUE_FILE, QUEUE_LOCK, VALC_REBUILD_STATUS = bt / "q.json", bt / "q.lock", bt / "rebuild.status"
+        try:
+            sm = commit("m", "main", {"src/main/resources/db/migration/V999__x.sql": "select 1;\n"}, "m")
+            g("switch", "-q", "main")
+            g("push", "-q", "origin", "m")
+
+            def qe(branch, sha_, batch, at, rows):
+                return {"branch": branch, "sha": sha_, "batch": batch, "queued_at": at, "rows": rows}
+
+            def pv(entries):
+                QUEUE_FILE.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+                line = _prepare_preview(w, True)
+                rec = json.loads(PREVIEW_FILE.read_text(encoding="utf-8")) if PREVIEW_FILE.exists() else None
+                return line, rec
+
+            line, rec = pv([qe("a", sa, "one", "2026-12-21T10:00:00+00:00", ["VLC-1"]),
+                            qe("q", sq, "two", "2026-12-21T09:00:00+00:00", ["VLC-3"]),
+                            qe("p", sp, "one", "2026-12-21T11:00:00+00:00", ["VLC-2"])])
+            check("preview: Batch 1 is the batch queued first, and only it is merged",
+                  (rec["ok"], rec["batch"], [e["branch"] for e in rec["entries"]], (PREVIEW_DIR / "q.txt").exists(),
+                   (PREVIEW_DIR / "p.txt").exists()), (True, "two", ["q"], True, False))
+            line, rec = pv([qe("a", sa, "one", "2026-12-21T10:00:00+00:00", ["VLC-1"]),
+                            qe("p", sp, "one", "2026-12-21T11:00:00+00:00", ["VLC-2"])])
+            check("preview: the tree is main + Batch 1 in queue order, with its rows and no migration",
+                  (rec["ok"], rec["rows"], rec["migrations"], (PREVIEW_DIR / "p.txt").exists(),
+                   (PREVIEW_DIR / "src/test/js/test-a.js").exists(), (PREVIEW_DIR / "q.txt").exists(),
+                   rec["head"] == git_out(PREVIEW_DIR, "rev-parse", "HEAD")),
+                  (True, ["VLC-1", "VLC-2"], [], True, True, False, True))
+            line2, _ = pv([qe("a", sa, "one", "2026-12-21T10:00:00+00:00", ["VLC-1"]),
+                           qe("p", sp, "one", "2026-12-21T11:00:00+00:00", ["VLC-2"])])
+            check("preview: an unchanged queue leaves the tree alone", "is current" in line2, True)
+            line, rec = pv([qe("b", sb, "one", "2026-12-21T10:00:00+00:00", ["VLC-4"]),
+                            qe("c", sc, "one", "2026-12-21T11:00:00+00:00", ["VLC-5"])])
+            check("preview: a branch the Release would leave out makes the batch unpreviewable, and says which",
+                  (rec["ok"], "leave out c" in rec.get("why", "")), (False, True))
+            line, rec = pv([qe("m", sm, "one", "2026-12-21T10:00:00+00:00", ["VLC-6"])])
+            check("preview: a batch adding a migration names it (VALC refuses to preview it)",
+                  (rec["ok"], rec["migrations"]), (True, ["V999__x.sql"]))
+            VALC_REBUILD_STATUS.write_text("building\n", encoding="utf-8")
+            line, rec2 = pv([qe("p", sp, "one", "2026-12-21T10:00:00+00:00", ["VLC-2"])])
+            check("preview: the tree is not touched while a rebuild is running", ("rebuild is running" in line,
+                  rec2["entries"][0]["branch"]), (True, "m"))
+            VALC_REBUILD_STATUS.write_text("ok\n", encoding="utf-8")
+            line, rec = pv([])
+            check("preview: an empty queue removes the record", (rec, "nothing queued" in line), (None, True))
+        finally:
+            PREVIEW_DIR, PREVIEW_FILE, QUEUE_FILE, QUEUE_LOCK, VALC_REBUILD_STATUS = real_pv
     except Exception as e:
         check("batch test: ran (%s: %s)" % (type(e).__name__, e), False, True)
     finally:
