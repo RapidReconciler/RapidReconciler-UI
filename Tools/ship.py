@@ -51,7 +51,7 @@ So the waiting moves off the session:
   queue  (VLC-445, 2026-12-20) Valc only. `ship` pushes the branch, opens NO pull request (Valc's `build and test`
          runs on pull_request only, so nothing builds) and records it in _ship/valc-queue.json. VALC's Release
          (ShipBatchService) merges every queued branch into one claude/batch-* PR, merges it once its checks pass,
-         then cuts as before; its band recommends Release and Deploy at 5 queued rows or 2 days. `sync` drops an entry
+         then cuts as before; its band recommends Release and Deploy at 5 queued rows (VLC-448). `sync` drops an entry
          once a merged batch PR's body names its branch and sha, and deletes that branch on origin and locally.
          HK-57's refusal runs first, as for every repo. On top of it, a queued row's Verify after line must name the
          release:valc event, or the row holds the very Release that would ship it (VLC-362); `ship` says so.
@@ -222,8 +222,10 @@ QUEUE_LOCK = STATE_DIR / "valc-queue.lock"
 BATCH_PREFIX = "claude/batch-"
 # One line per branch a batch PR carries, written by VALC in the PR body (ShipBatchService.MARK). Keep in step.
 BATCH_MARK = re.compile(r"(?m)^ship-queue: (\S+) ([0-9a-f]{40})[ \t]*$")
-RECOMMEND_ROWS = 5                   # VALC's band recommends Release and Deploy at this many queued rows ...
-RECOMMEND_DAYS = 2                   # ... or when the oldest has waited this long (owner 2026-12-20). VALC: ShipQueueService
+# VALC's band recommends Release and Deploy at this many queued rows, and at nothing else (VLC-448, owner 2026-12-21:
+# "I do not want to release until we get to 5 rows", then "5 rows only"; VLC-445's 2-day trigger is gone).
+# VALC: ShipQueueService.RECOMMEND_ROWS. Keep the two in step.
+RECOMMEND_ROWS = 5
 
 PASSING = {"success", "skipped", "neutral"}
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW: the task runs every 5 min in the owner's session
@@ -883,7 +885,7 @@ def cmd_ship(args):
 
 def queue_upsert(entries, entry):
     """-> the entries with `entry` in place of any for its branch. A re-queue keeps the first queued_at, so the band's
-    2-day clock measures how long the row has waited, not when its last fix was pushed."""
+    queue's age measures how long the row has waited, not when its last fix was pushed."""
     out, kept_at = [], None
     for e in entries:
         if e.get("branch") == entry["branch"]:
@@ -913,13 +915,7 @@ def queue_recommends(entries, now):
     if not entries:
         return None
     rows, n = queue_rows(entries)
-    oldest = min(parse_iso(e["queued_at"]) for e in entries)
-    days = (now - oldest).total_seconds() / 86400
-    if n >= RECOMMEND_ROWS:
-        return "%d rows queued" % n
-    if days >= RECOMMEND_DAYS:
-        return "the oldest has waited %d days" % int(days)
-    return None
+    return "%d rows queued" % n if n >= RECOMMEND_ROWS else None
 
 
 def batch_shipped(prs):
@@ -1029,8 +1025,7 @@ def queue_summary(entries, now):
     return ("Ship queue: %d row(s) queued for VALC's next Release (%s), %d branch(es), oldest %s. %s"
             % (n, ", ".join(rows) or "no row IDs", len(entries), "%dh" % hours if hours < 48 else "%dd" % (hours // 24),
                ("VALC's band recommends Release and Deploy: %s." % rec) if rec
-               else "Release ships them as one PR; the band recommends it at %d rows or %d days."
-               % (RECOMMEND_ROWS, RECOMMEND_DAYS)))
+               else "Release ships them as one PR; the band recommends it at %d rows." % RECOMMEND_ROWS))
 
 
 def cmd_queue_branch(args, path, repo, branch, commits, sha):
@@ -1548,7 +1543,7 @@ def self_test():
     up = queue_upsert([a1, b1], a2)
     check("re-queue replaces the branch's entry", [e["branch"] for e in up], ["claude/b-2", "claude/a-1"])
     check("re-queue takes the new sha", up[-1]["sha"], "b" * 40)
-    check("re-queue keeps the first queued_at (the 2-day clock)", up[-1]["queued_at"], a1["queued_at"])
+    check("re-queue keeps the first queued_at (the queue's age)", up[-1]["queued_at"], a1["queued_at"])
     check("rows: an entry naming none counts as one", queue_rows([a1, b1]), (["VLC-1"], 2))
     check("rows: a row two branches name counts once", queue_rows([a1, dict(b1, rows=["VLC-1"])]), (["VLC-1"], 1))
     t20 = parse_iso("2026-12-20T12:00:00Z")
@@ -1556,9 +1551,11 @@ def self_test():
     check("recommend: 4 rows, 3 hours old -> no", queue_recommends(fresh, t20), None)
     check("recommend: 5 rows -> yes",
           queue_recommends([dict(fresh[0], rows=["VLC-%d" % i for i in range(5)])], t20), "5 rows queued")
-    check("recommend: 1 row, 2 days old -> yes", queue_recommends([a1], t20), "the oldest has waited 2 days")
-    check("recommend: CONTROL, the same row 47 hours old -> no",
-          queue_recommends([dict(a1, queued_at="2026-12-18T13:00:00+00:00")], t20), None)
+    check("recommend: 1 row, 30 days old -> no (VLC-448: age never recommends)",
+          queue_recommends([dict(a1, queued_at="2026-11-20T12:00:00+00:00")], t20), None)
+    check("recommend: CONTROL, 5 rows 30 days old -> yes",
+          queue_recommends([dict(a1, queued_at="2026-11-20T12:00:00+00:00", rows=["VLC-%d" % i for i in range(5)])], t20),
+          "5 rows queued")
     check("recommend: empty queue -> no", queue_recommends([], t20), None)
     body = ("Queued changes.\n\n<!-- ship-queue\nship-queue: claude/a-1 %s\nship-queue: claude/b-2 %s\n-->\n"
             % ("a" * 40, "c" * 40))
