@@ -151,6 +151,18 @@ LOCK_FILE = STATE_DIR / "sync.lock"
 VALC_REBUILD_STATUS = WORKSPACE / "RapidReconciler-Valc" / "build-state" / "valc-rebuild.status"
 WORKLIST = WORKSPACE / "WORKLIST.md"
 ROW_ID_RE = re.compile(r"\b(DAC|ISP|VLC|UI|HK)-(\d+)\b")
+# HK-58: where a subject or a title NAMES a row, as opposed to mentioning one. Measured 2026-12-21 over the last 800
+# subjects on main per repo: 1,077 of 1,113 that name a row do it in a closing "(VLC-441, VLC-443)" group and 15 at
+# the start ("VLC-441: ...", "VLC-291 phases 2-3: ...", DB's "fix(dac): DAC-13 is finished"). The rest add a group for
+# a second row ("... (VLC-350); drafter ... (VLC-349)", "(DAC-13 chunk 15)", "(UI-284, part 2)") or mention one in
+# passing ("over VLC-205's two days", "holds only UI-211"), which named no row being shipped. Over all 1,301 PRs of the
+# six repos (gh pr list --state all), this reader drops 6 of the old one's mentions and adds none: 3 passing mentions
+# and 3 closed DB rows named mid-subject in the old inline style. No live row loses a PR.
+_ROW_ID = r"(?:DAC|ISP|VLC|UI|HK)-\d+"
+_ROW_LIST = r"%s(?:\s*(?:,|;|/|&|\+|\band\b)\s*%s)*" % (_ROW_ID, _ROW_ID)
+ROW_GROUP_RE = re.compile(r"\(\s*(%s[^()]*)\)" % _ROW_ID, re.IGNORECASE)          # a group that starts with a row
+ROW_LEAD_RE = re.compile(r"^\s*(?:[A-Za-z]+(?:\([^)]*\))?!?:\s*)?(%s)" % _ROW_LIST,  # a line that does, after type(scope):
+                         re.IGNORECASE | re.MULTILINE)
 
 TASK_NAME = "RR Ship Sync"
 TASK_MINUTES = 5
@@ -654,21 +666,34 @@ def bookkeeping():
     return worklist_bookkeeping
 
 
-def rows_named(*texts):
-    """The worklist row ids a branch name, commit subjects or a title name, in order, once each."""
+def rows_named(*texts, branch=None):
+    """The worklist row ids a branch name, then commit subjects or a title, name: in order, once each.
+
+    A branch name is read whole (``claude/vlc-444-6004e15e``). A subject or title names a row only in a parenthesised
+    group that starts with a row id, anywhere in it, or at the start of one of its lines, after an optional
+    ``type(scope):`` (HK-58): "Build List item 2 holds only UI-211 (VLC-446)" ships VLC-446, not UI-211."""
     out = []
-    for t in texts:
-        for m in ROW_ID_RE.finditer((t or "").upper()):
+
+    def add(fragment):
+        for m in ROW_ID_RE.finditer((fragment or "").upper()):
             rid = "%s-%s" % (m.group(1), int(m.group(2)))
             if rid not in out:
                 out.append(rid)
+
+    add(branch)
+    for t in texts:
+        t = t or ""
+        named = sorted([(m.start(), m.group(1)) for m in ROW_LEAD_RE.finditer(t)]
+                       + [(m.start(), m.group(1)) for m in ROW_GROUP_RE.finditer(t)])
+        for _, fragment in named:
+            add(fragment)
     return out
 
 
 def rows_unready(branch, subjects, text=None):
     """HK-57. ([problem, ...], note) for the live rows this ship names that say nothing about what happens once it
     merges. A worklist that cannot be read is a note, never a silent pass, and never a refusal: the push still goes."""
-    ids = rows_named(branch, *subjects)
+    ids = rows_named(*subjects, branch=branch)
     if not ids:
         return [], None
     try:
@@ -695,7 +720,7 @@ def row_prs(listings):
             key = "merged" if state == "MERGED" else "open" if state == "OPEN" else None
             if not key:
                 continue
-            for rid in rows_named(p.get("title"), p.get("headRefName")):
+            for rid in rows_named(p.get("title"), branch=p.get("headRefName")):
                 out.setdefault(rid, {"merged": [], "open": []})[key].append("%s#%s" % (short, p["number"]))
     return out
 
@@ -1028,7 +1053,7 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
             "main lists it." % len(commits))
         return 1
     subjects = git_out(path, "log", "--reverse", "origin/main..HEAD", "--format=%s") or ""
-    rows = rows_named(title, branch, subjects)
+    rows = rows_named(title, subjects, branch=branch)
     rc, out, err = git(path, "push", "-u", "origin", "HEAD:refs/heads/%s" % branch, timeout=300)
     if rc != 0:
         say("Push refused: %s. Nothing was queued (a re-queue after a rewrite is never forced)." % first_line(err or out))
@@ -1515,7 +1540,8 @@ def self_test():
 
     # --- the ship queue (VLC-445)
     check("queue rows: HK-57's reader takes a lower-case branch, as cmd_queue_branch passes it",
-          rows_named("VLC-441: grace", "claude/vlc-444-6004e15e", "VLC-441 fix\nhk-57 tool"), ["VLC-441", "VLC-444", "HK-57"])
+          rows_named("VLC-441: grace", "VLC-441 fix\nhk-57: tool", branch="claude/vlc-444-6004e15e"),
+          ["VLC-444", "VLC-441", "HK-57"])
     a1 = {"branch": "claude/a-1", "sha": "a" * 40, "queued_at": "2026-12-18T10:00:00+00:00", "rows": ["VLC-1"]}
     a2 = dict(a1, sha="b" * 40, queued_at="2026-12-20T10:00:00+00:00")
     b1 = {"branch": "claude/b-2", "sha": "c" * 40, "queued_at": "2026-12-20T11:00:00+00:00", "rows": []}
@@ -1683,9 +1709,36 @@ def self_test():
 
     # --- HK-57: a row this ships says what it waits on once it merges
     check("rows from branch, subjects and title, once each",
-          rows_named("claude/vlc-441-abc1234", "Starting state (VLC-441, VLC-442)", "ui #1380 only", "HK-057 x"),
+          rows_named("Starting state (VLC-441, VLC-442)", "ui #1380 only", "x (HK-057)", branch="claude/vlc-441-abc1234"),
           ["VLC-441", "VLC-442", "HK-57"])
-    check("a branch naming no row names none", rows_named("claude/ship-eastern-88eb649", "ship.py: Eastern day"), [])
+    check("a branch naming no row names none", rows_named("ship.py: Eastern day", branch="claude/ship-eastern-88eb649"), [])
+    # HK-58: a passing mention names no row. The first is the subject that queued UI-211 on VLC-446's branch
+    # (2026-12-21); the others are real subjects from main, each with the rows its PR shipped.
+    for subject, want in [
+            ("The VALC Docker Release band's queue line reads \"Queued rows (...)\"; Build List item 2 holds only "
+             "UI-211 (VLC-446)", ["VLC-446"]),
+            ("Support Center counts Troubleshooting Step 2's agent-log verdict, over VLC-205's two days (VLC-180) (#459)",
+             ["VLC-180"]),
+            ("fix(reconcile): the batch header outranks the document type, which is what DAC-45 decided (DAC-75) (#148)",
+             ["DAC-75"]),
+            ("Build List: E23 dates the VLC-336 go-ahead to 15 December, so the assistant stops putting it first (#947)",
+             []),
+            ("Fleet rollouts one at a time with Pause/Resume/Cancel (VLC-350); drafter reads sent replies, 403 playbook "
+             "(VLC-349) (#986)", ["VLC-350", "VLC-349"]),
+            ("QA checks of VALC 8.0.27: Starting before a broker's first beat (VLC-441, VLC-443, VLC-423) (#1282)",
+             ["VLC-441", "VLC-443", "VLC-423"]),
+            ("Services jar declares the oldest broker it runs under (RR-Min-Broker-Version) (VLC-132) [skip-release] (#160)",
+             ["VLC-132"]),
+            ("Docs: broker 2.10.0's LOG_DAYS / LOG_DAY (VLC-226), and the Audit export (VLC-194) (#979)",
+             ["VLC-226", "VLC-194"]),
+            ("Two rows at once (VLC-1; UI-2 and HK-3)", ["VLC-1", "UI-2", "HK-3"]),
+            ("VLC-291 phases 2-3: Cut release, and QA's checks gate Prod", ["VLC-291"]),
+            ("AI reads move into the panel on Home and In Transit (UI-284, part 2)", ["UI-284"]),
+            ("fix(dac): DAC-13 is finished, the schema builds with zero SQL71558 (chunk 16)", ["DAC-13"]),
+            ("fix(db): model Deleted_Rows_F0911 + round-trip CK_RPurgeLog_direction (DAC-22/23)", ["DAC-22"]),
+            ("fix(dac): the V8 procedures would not resolve on a case-sensitive server (DAC-13 chunk 6)", ["DAC-13"]),
+            ("Build List dates for VLC-345 to 347 (#973)", [])]:
+        check("HK-58 names only what it ships: %s" % subject[:60], rows_named(subject), want)
     wl = ("## Index — 2 live items\n\n### 1. Housekeeping &nbsp;&middot;&nbsp; 2 live\n\n"
           "| ID | Status | Summary | Ref |\n|---|---|---|---|\n"
           "| [HK-30](#hk-30--a) | ◐ | a | — |\n| [HK-31](#hk-31--b) | ⏸ | b | — |\n\n---\n\n"
