@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ship.py -- land a change on main without anybody sitting on CI.
 
-    python Tools/ship.py [ship] [--title T] [--body-file F] [--timeout-min N] [--now]
+    python Tools/ship.py [ship] [--title T] [--body-file F] [--timeout-min N] [--now] [--no-batch-test]
                                       run from a worktree, after `git commit`; in Valc it QUEUES (VLC-445)
-                                      unless --now
+                                      unless --now, after testing the batch it joins (HK-59)
     python Tools/ship.py queue [--drop BRANCH]   list (or drop from) the Valc queue VALC's Release ships
     python Tools/ship.py sync [--repo NAME] [--dry-run] [--quiet]
     python Tools/ship.py status       one line for the SessionStart hook
@@ -55,6 +55,11 @@ So the waiting moves off the session:
          once a merged batch PR's body names its branch and sha, and deletes that branch on origin and locally.
          HK-57's refusal runs first, as for every repo. On top of it, a queued row's Verify after line must name the
          release:valc event, or the row holds the very Release that would ship it (VLC-362); `ship` says so.
+         HK-59 (2026-12-21): before it pushes, `ship` builds the tree the Release will build (origin/main, every
+         queued branch in queue order, then this one) in a throwaway worktree and runs on it the node suites
+         `build and test` would select, read-trace gate included. A merge GitHub would refuse (more than one merge
+         base: its /merges answered 409 where local git merged cleanly), a conflict, or a red suite refuses the
+         queue and nothing is pushed. Local, so no Actions minutes. `--no-batch-test` skips it, loudly.
 
   sync   what the session used to do after every merge, done by a scheduled task
          every 5 minutes instead (see install-task), for all six repos:
@@ -119,6 +124,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -161,8 +167,10 @@ ROW_ID_RE = re.compile(r"\b(DAC|ISP|VLC|UI|HK)-(\d+)\b")
 _ROW_ID = r"(?:DAC|ISP|VLC|UI|HK)-\d+"
 _ROW_LIST = r"%s(?:\s*(?:,|;|/|&|\+|\band\b)\s*%s)*" % (_ROW_ID, _ROW_ID)
 ROW_GROUP_RE = re.compile(r"\(\s*(%s[^()]*)\)" % _ROW_ID, re.IGNORECASE)          # a group that starts with a row
-ROW_LEAD_RE = re.compile(r"^\s*(?:[A-Za-z]+(?:\([^)]*\))?!?:\s*)?(%s)" % _ROW_LIST,  # a line that does, after type(scope):
-                         re.IGNORECASE | re.MULTILINE)
+# A possessive at the start is a mention, not a label: "VLC-447's band test lifts queueRowsList ... (VLC-449)" queued
+# VLC-449's branch with rows VLC-449 and VLC-447 (2026-12-21, found by HK-58's first real ship).
+ROW_LEAD_RE = re.compile(r"^\s*(?:[A-Za-z]+(?:\([^)]*\))?!?:\s*)?(%s)(?!\d)(?!['\u2019]s\b)" % _ROW_LIST,
+                         re.IGNORECASE | re.MULTILINE)   # a line that does, after type(scope):
 
 TASK_NAME = "RR Ship Sync"
 TASK_MINUTES = 5
@@ -234,13 +242,15 @@ FOOTER = "\n\n\U0001F916 Generated with [Claude Code](https://claude.com/claude-
 
 # --------------------------------------------------------------------------- process helpers
 
-def run(cmd, cwd=None, timeout=180):
+def run(cmd, cwd=None, timeout=180, stdin_text=None, env_extra=None):
     env = dict(os.environ)
     # Never let a credential prompt open from an unattended run.
     env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
+    env.update(env_extra or {})
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, creationflags=NO_WINDOW, env=env)
+                           errors="replace", timeout=timeout, creationflags=NO_WINDOW, env=env,
+                           input=stdin_text)
         return p.returncode, p.stdout or "", p.stderr or ""
     except subprocess.TimeoutExpired:
         return 124, "", "timed out after %ds" % timeout
@@ -1028,6 +1038,193 @@ def queue_summary(entries, now):
                else "Release ships them as one PR; the band recommends it at %d rows." % RECOMMEND_ROWS))
 
 
+# HK-59 (owner 2026-12-21: "Do we need to shore up testing to prevent these failures?", then "No button or
+# checkboxes. Better testing is the way to go."). Two batches failed that day although every branch had passed alone.
+# #1294 went red on a suite VLC-447 added that lifts, by name, a function VLC-449 changed to call a new one: each
+# branch passed apart, and only the merge met both. #1298 was built without VLC-449 because GitHub's /merges answered
+# 409 to it: another queued branch had been merged into it, so it had two merge bases with the batch, and local
+# `git merge` called the same merge clean (measured on a probe branch: the four one-base merges 201, that one 409).
+# So before a branch is queued, this builds the tree VALC's Release will build and runs on it what CI would.
+BATCH_SUITE_TIMEOUT = 1500   # seconds for run-all.js on the selected suites
+
+
+def remove_tree(path):
+    """rmtree that also removes git's read-only object files on Windows; ignore_errors alone left every self-test's
+    throwaway repo in %TEMP% (2026-12-21, nine of them)."""
+    import stat
+
+    def writable_then_retry(func, p, *_):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(str(path), onexc=writable_then_retry)
+    else:
+        shutil.rmtree(str(path), onerror=writable_then_retry)
+GIT_IDENT = ["-c", "user.name=ship.py", "-c", "user.email=ship.py@localhost"]
+
+
+def wait_for_suite_slot(max_wait=900, poll=30):
+    """-> a note, or None. Waits while another full suite (a Maven test run, or a run-all.js) runs on the box: six at
+    once starved it on 2026-11-11 ([[feedback_parallel_agents_box_load]]). It reads the build lock's own process scan
+    (Tools/build-lock-hook.py), so the two agree on what a suite is; that hook in turn sees this run-all.js in the
+    process table and holds other sessions back while it runs."""
+    if os.name != "nt":
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_lock_hook",
+                                                      str(Path(__file__).with_name("build-lock-hook.py")))
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+    except Exception as e:
+        return "the build lock could not be read (%s: %s), so the suites ran without waiting." % (type(e).__name__, e)
+    waited, deadline = 0, time.time() + max_wait
+    while True:
+        try:
+            busy = hook.running_suites()
+        except Exception as e:
+            return "the build lock's process scan failed (%s), so the suites ran without waiting." % e
+        if not busy:
+            return "waited %d s for another suite on the box to finish." % waited if waited else None
+        if time.time() >= deadline:
+            raise TimeoutError("another suite has run on this box for %d s (pid %s, %s); try again when it ends."
+                               % (max_wait, busy[0][0], busy[0][1]))
+        if not waited:
+            say("  another suite is running on this box (pid %s, %s); waiting for it, up to %d s."
+                % (busy[0][0], busy[0][1], max_wait))
+        time.sleep(poll)
+        waited += poll
+
+
+def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_file=None, fetch=True,
+                     wait_slot=None):
+    """-> (ok, lines). `others` is [(branch, sha)] in queue order without this branch; `sha` is this branch's tip.
+
+    Builds origin/main + others + this one in a throwaway worktree at `work_dir`, merging them as ShipBatchService
+    does: a queued branch GitHub would refuse, or that conflicts, is left out (VALC leaves it out too) and this one is
+    refused. Then it selects suites with the tree's own .github/scripts/js_suite_inputs.py from the tree's diff
+    against origin/main (CI diffs the batch PR's merge commit against its first parent: the same files), runs them
+    with the tree's own src/test/js/run-all.js, and, where the tree has the tracer, runs CI's read-trace gate."""
+    if fetch:
+        rc, out, err = git(path, "fetch", "-q", "origin", timeout=300)
+        if rc != 0:
+            return False, ["could not fetch origin: %s" % first_line(err or out)]
+    work = Path(work_dir)
+    if work.exists():
+        git(path, "worktree", "remove", "--force", str(work))
+        remove_tree(str(work))
+    rc, out, err = git(path, "worktree", "add", "-q", "--detach", str(work), "origin/main", timeout=600)
+    if rc != 0:
+        return False, ["could not make the batch worktree: %s" % first_line(err or out)]
+    aux = Path(tempfile.mkdtemp(prefix="ship-batch-"))
+    try:
+        return _batch_tree_check(work, aux, list(others), sha, label, node_modules, log_file, wait_slot)
+    finally:
+        git(path, "worktree", "remove", "--force", str(work), timeout=300)
+        remove_tree(str(work))
+        git(path, "worktree", "prune")
+        remove_tree(str(aux))
+
+
+def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wait_slot=None):
+    lines = []
+    for name, s in others + [(label, sha)]:
+        mine = name == label and s == sha
+        if git_out(work, "cat-file", "-e", s + "^{commit}") is None:
+            if mine:
+                return False, lines + ["%s: its tip %s is not in this repository." % (name, s[:8])]
+            lines.append("left out, as VALC will leave it out: %s (its queued commit %s is not on origin)" % (name, s[:8]))
+            continue
+        bases = (git_out(work, "merge-base", "--all", "HEAD", s) or "").split()
+        if len(bases) > 1:
+            why = ("it has %d merge bases with the branches merged before it (%s), and GitHub's merge refuses that "
+                   "(409), so VALC leaves it out. Merging one queued branch into another does this"
+                   % (len(bases), ", ".join(b[:8] for b in bases)))
+            if mine:
+                return False, lines + ["%s: %s. Rebuild it as plain commits: stack it on the other branch's tip, or "
+                                       "wait until main has that branch and rebase onto origin/main." % (name, why)]
+            lines.append("left out, as VALC will leave it out: %s: %s." % (name, why))
+            continue
+        rc, out, err = run(["git", "-C", str(work)] + GIT_IDENT + ["merge", "--no-edit", "-q", s], timeout=300)
+        if rc != 0:
+            files = (git_out(work, "diff", "--name-only", "--diff-filter=U") or "").split()
+            git(work, "merge", "--abort")
+            why = "it conflicts with main or a branch merged before it%s" % (
+                " (%s)" % ", ".join(files[:6]) if files else "")
+            if mine:
+                return False, lines + ["%s: %s. Rebase it on origin/main and ship.py it again." % (name, why)]
+            lines.append("left out, as VALC will leave it out: %s: %s." % (name, why))
+            continue
+
+    changed = git_out(work, "diff", "--name-only", "origin/main", "HEAD")
+    if changed is None:
+        return False, lines + ["could not diff the batch tree against origin/main."]
+    selector = work / ".github" / "scripts" / "js_suite_inputs.py"
+    if not selector.exists():
+        lines.append("this tree has no suite selector, so no node suite runs (CI would run none either).")
+        return True, lines
+    suites_file = aux / "js-suites.txt"
+    rc, out, err = run([sys.executable, str(selector), "select", str(suites_file)], cwd=str(work),
+                       stdin_text=changed + "\n", timeout=120)
+    if rc != 0 or not suites_file.exists():
+        return False, lines + ["the suite selector failed: %s" % first_line(err or out)]
+    suites = [l.strip() for l in suites_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if not suites:
+        lines.append("no node suite reads a file the batch changes (CI would run none).")
+        return True, lines
+    if (work / "package.json").exists() and not (node_modules and Path(node_modules).is_dir()):
+        return False, lines + ["cannot run the %d suite(s): no node_modules at %s (run `npm ci` in the main clone)."
+                               % (len(suites), node_modules)]
+    # Two at a time: one at a time ran all 183 suites in ~16 minutes (measured 2026-12-21); CI runs one per core, but
+    # this box is also the SQL server and a burstable VM ([[feedback_low_diagnostic_footprint]]).
+    env = {"RUN_ALL_ONLY": ",".join(suites), "RUN_ALL_JOBS": os.environ.get("SHIP_BATCH_JOBS", "2")}
+    if node_modules:
+        env["NODE_PATH"] = str(node_modules)
+    tracer = work / ".github" / "scripts" / "trace_js_reads.js"
+    trace_file = aux / "js-reads.tsv"
+    if tracer.exists():
+        env["JS_READ_TRACE"] = str(trace_file)
+        env["NODE_OPTIONS"] = '--require "%s"' % str(tracer).replace("\\", "/")
+    if wait_slot:
+        try:
+            note = wait_slot()
+        except TimeoutError as e:
+            return False, lines + [str(e)]
+        if note:
+            lines.append(note)
+    started = time.time()
+    rc, out, err = run(["node", "src/test/js/run-all.js"], cwd=str(work), env_extra=env, timeout=BATCH_SUITE_TIMEOUT)
+    text = (out or "") + (err or "")
+    if log_file:
+        try:
+            Path(log_file).write_text(text, encoding="utf-8")
+        except OSError:
+            log_file = None
+    where = " Full output: %s" % log_file if log_file else ""
+    if rc != 0:
+        if rc == 124:
+            return False, lines + ["the %d suite(s) did not finish in %d s.%s" % (len(suites), BATCH_SUITE_TIMEOUT, where)]
+        failed = [l.strip() for l in text.splitlines() if l.strip().startswith("FAILED: ")]
+        errors = []
+        for l in text.splitlines():
+            if re.search(r"\b(Reference|Type|Syntax|Range)Error\b", l) and l.strip() not in errors:
+                errors.append(l.strip()[:200])
+        return False, lines + ["%d suite(s) ran on the batch tree and %s failed:" % (len(suites), len(failed) or "some")] \
+            + ["  " + f for f in failed] + ["  " + e for e in errors[:3]] + ([where.strip()] if where else [])
+    if tracer.exists():
+        rc, out, err = run([sys.executable, str(selector), "check-trace", str(trace_file), str(work), str(suites_file)],
+                           cwd=str(work), timeout=120)
+        if rc != 0:
+            return False, lines + ["the suites passed, but a suite read a file its js-suite-map line lacks, which CI's "
+                                   "read-trace gate fails:"] + ["  " + l for l in (out + err).strip().splitlines()[-8:]]
+    lines.append("%d suite(s) passed on the batch tree (%d s)%s." % (len(suites), time.time() - started,
+                                                                     ", read-trace gate clean" if tracer.exists() else ""))
+    return True, lines
+
+
 def cmd_queue_branch(args, path, repo, branch, commits, sha):
     """`ship` in a queued repo: push the branch, open NO pull request (so no build), and queue it for VALC's Release."""
     existing, err = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, repo), "--head", branch, "--state", "open",
@@ -1049,6 +1246,27 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
         return 1
     subjects = git_out(path, "log", "--reverse", "origin/main..HEAD", "--format=%s") or ""
     rows = rows_named(title, subjects, branch=branch)
+    if getattr(args, "no_batch_test", False):
+        say("!! --no-batch-test: this branch is queued WITHOUT building and testing the batch it joins (HK-59). "
+            "A clash with another queued branch will surface only as a red batch PR, at ~10 billed minutes.")
+    else:
+        others = [(e["branch"], e["sha"]) for e in load_queue()
+                  if e.get("repo", repo) == repo and e["branch"] != branch]
+        say("Testing the batch VALC's Release would build: origin/main + %d queued branch(es) + this one (HK-59)."
+            % len(others))
+        common = git_out(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main_clone = Path(common).parent if common else None
+        safe = re.sub(r"[^\w.-]", "_", branch)
+        ok, lines = batch_tree_check(path, others, sha, branch, STATE_DIR / ("batch-check-%d" % os.getpid()),
+                                     node_modules=main_clone / "node_modules" if main_clone else None,
+                                     log_file=STATE_DIR / ("batch-check-%s.log" % safe),
+                                     wait_slot=wait_for_suite_slot)
+        for line in lines:
+            say("  " + line)
+        if not ok:
+            say("Refusing to queue %s: the batch VALC's Release would build with it fails, so it would cost a red "
+                "batch PR. Nothing was pushed or queued." % branch)
+            return 1
     rc, out, err = git(path, "push", "-u", "origin", "HEAD:refs/heads/%s" % branch, timeout=300)
     if rc != 0:
         say("Push refused: %s. Nothing was queued (a re-queue after a rewrite is never forced)." % first_line(err or out))
@@ -1606,7 +1824,110 @@ def self_test():
     finally:
         QUEUE_FILE, QUEUE_LOCK = real_q, real_l
         import shutil
-        shutil.rmtree(qdir, ignore_errors=True)
+        remove_tree(qdir)
+
+    # --- HK-59: the batch test, on a throwaway repo shaped like the two failures of 2026-12-21
+    bt = Path(tempfile.mkdtemp(prefix="ship-hk59-"))
+    try:
+        origin, w = bt / "origin.git", bt / "w"
+
+        def g(*a):
+            rc_, out_, err_ = run(["git", "-C", str(w)] + GIT_IDENT + list(a), timeout=120)
+            if rc_ != 0:
+                raise RuntimeError("self-test git %s: %s" % (" ".join(a), first_line(err_ or out_)))
+            return out_.strip()
+
+        def put(rel, text):
+            f = w / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(text.encode("utf-8"))
+
+        def commit(branch, start, files, msg, merge=None):
+            g("switch", "-q", "-C", branch, start)
+            if merge:
+                g("merge", "--no-edit", "-q", merge)
+            for rel, text in files.items():
+                put(rel, text)
+            g("add", "-A")
+            g("commit", "-q", "-m", msg)
+            return g("rev-parse", "HEAD")
+
+        run(["git", "init", "-q", "--bare", str(origin)])
+        run(["git", "init", "-q", str(w)])
+        g("remote", "add", "origin", str(origin))
+        # The tree's own selector and runner, cut down to their interfaces: select every suite; run RUN_ALL_ONLY.
+        put(".github/scripts/js_suite_inputs.py",
+            "import os, sys\nif sys.argv[1:2] == ['select']:\n    sys.stdin.read()\n"
+            "    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'test', 'js')\n"
+            "    names = sorted(f for f in os.listdir(d) if f.startswith('test-') and f.endswith('.js'))\n"
+            "    open(sys.argv[2], 'w').write(''.join(n + '\\n' for n in names))\n")
+        put("src/test/js/run-all.js",
+            "const cp = require('child_process'), path = require('path');\n"
+            "const only = (process.env.RUN_ALL_ONLY || '').split(',').filter(Boolean); const failed = [];\n"
+            "for (const n of only) { const r = cp.spawnSync(process.execPath, [path.join(__dirname, n)], "
+            "{encoding: 'utf8'}); process.stdout.write((r.stdout || '') + (r.stderr || '')); "
+            "if (r.status !== 0) failed.push(n); }\n"
+            "console.log(only.length + ' suite(s), ' + failed.length + ' failed');\n"
+            "for (const n of failed) console.log('  FAILED: ' + n);\nprocess.exitCode = failed.length ? 1 : 0;\n")
+        put("page.html", "<script>\nfunction b() { return 1; }\n</script>\n")
+        put("src/test/js/test-base.js", "console.log('ok');\n")
+        g("add", "-A")
+        g("commit", "-q", "-m", "main")
+        g("branch", "-M", "main")
+        # VLC-447's shape: a suite that lifts b() out of the page by name.
+        sa = commit("a", "main", {"src/test/js/test-a.js":
+                                  "const fs = require('fs'), path = require('path');\n"
+                                  "const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'page.html'), 'utf8');\n"
+                                  "const m = src.match(/function b\\(\\) \\{[^\\n]*\\}/);\n"
+                                  "const b = new Function(m[0] + '; return b;')();\n"
+                                  "if (b() !== 1) { console.log('b() should be 1'); process.exit(1); }\n"}, "a")
+        # VLC-449's shape: b() now calls a new function, which that suite does not lift.
+        sb = commit("b", "main", {"page.html": "<script>\nfunction c() { return 1; }\nfunction b() { return c(); }\n"
+                                               "</script>\n"}, "b")
+        sc = commit("c", "main", {"page.html": "<script>\nfunction b() { return 2; }\n</script>\n"}, "c")
+        sp = commit("p", "main", {"p.txt": "p\n"}, "p")
+        sq = commit("q", "main", {"q.txt": "q\n"}, "q")
+        sd = commit("d", "q", {"d.txt": "d\n"}, "d: q with p merged in", merge="p")     # the #1298 shape
+        sd2 = commit("d2", "q", {"d.txt": "d\n"}, "d2: plain commits on q")
+        g("switch", "-q", "main")
+        g("push", "-q", "origin", "main", "a", "b", "c", "p", "q", "d", "d2")
+
+        def bt_run(others, label, sha_):
+            ok_, lines_ = batch_tree_check(w, others, sha_, label, bt / "batch")
+            return ok_, "\n".join(lines_)
+
+        ok1, t1 = bt_run([("a", sa)], "b", sb)
+        check("batch test: #1294 reproduced (a queued branch's suite meets this branch's change)",
+              (ok1, "FAILED: test-a.js" in t1, "c is not defined" in t1), (False, True, True))
+        check("batch test: control, the same branch alone passes", bt_run([], "b", sb)[0], True)
+        check("batch test: control, the queued branch alone passes", bt_run([], "a", sa)[0], True)
+        check("batch test: the other order fails the same way", bt_run([("b", sb)], "a", sa)[0], False)
+        ok2, t2 = bt_run([("p", sp), ("q", sq)], "d", sd)
+        check("batch test: #1298 reproduced (two merge bases, which GitHub's merge refuses)",
+              (ok2, "2 merge bases" in t2), (False, True))
+        check("batch test: control, the same change as plain commits passes", bt_run([("p", sp), ("q", sq)], "d2", sd2)[0],
+              True)
+        ok3, t3 = bt_run([("b", sb)], "c", sc)
+        check("batch test: a conflict refuses and names the file", (ok3, "conflicts" in t3, "page.html" in t3),
+              (False, True, True))
+        ok4, t4 = bt_run([("b", sb), ("c", sc)], "p", sp)
+        check("batch test: a queued branch that conflicts is left out, as VALC leaves it out, and this one passes",
+              (ok4, "left out" in t4 and "c:" in t4), (True, True))
+        def busy():
+            raise TimeoutError("another suite has run on this box for 900 s")
+        ok5, t5 = batch_tree_check(w, [], sb, "b", bt / "batch", wait_slot=busy)
+        t5 = "\n".join(t5)
+        check("batch test: a box busy past the wait refuses rather than running a second suite",
+              (ok5, "900 s" in t5), (False, True))
+        ok6, t6 = batch_tree_check(w, [], sb, "b", bt / "batch", wait_slot=lambda: "waited 30 s for another suite")
+        t6 = "\n".join(t6)
+        check("batch test: a wait that ended runs the suites and says it waited", (ok6, "waited 30 s" in t6), (True, True))
+        check("batch test: the throwaway worktree is removed",
+              ((bt / "batch").exists(), len(g("worktree", "list").splitlines())), (False, 1))
+    except Exception as e:
+        check("batch test: ran (%s: %s)" % (type(e).__name__, e), False, True)
+    finally:
+        remove_tree(str(bt))
 
     # --- Actions minutes: billing one job
     J = lambda secs, labels=("ubuntu-latest",), steps=5: {
@@ -1734,7 +2055,10 @@ def self_test():
             ("fix(dac): DAC-13 is finished, the schema builds with zero SQL71558 (chunk 16)", ["DAC-13"]),
             ("fix(db): model Deleted_Rows_F0911 + round-trip CK_RPurgeLog_direction (DAC-22/23)", ["DAC-22"]),
             ("fix(dac): the V8 procedures would not resolve on a case-sensitive server (DAC-13 chunk 6)", ["DAC-13"]),
-            ("Build List dates for VLC-345 to 347 (#973)", [])]:
+            ("Build List dates for VLC-345 to 347 (#973)", []),
+            ("VLC-447's band test lifts queueRowsList, which VLC-449's queue list calls (VLC-449)", ["VLC-449"]),
+            ("VLC-447\u2019s band test, typographic apostrophe (VLC-449)", ["VLC-449"]),
+            ("VLC-1, VLC-447's test (VLC-449)", ["VLC-1", "VLC-449"])]:
         check("HK-58 names only what it ships: %s" % subject[:60], rows_named(subject), want)
     wl = ("## Index — 2 live items\n\n### 1. Housekeeping &nbsp;&middot;&nbsp; 2 live\n\n"
           "| ID | Status | Summary | Ref |\n|---|---|---|---|\n"
@@ -1807,6 +2131,8 @@ def main(argv):
         p.add_argument("--no-checks-expected", action="store_true")
         p.add_argument("--now", action="store_true",
                        help="in a queued repo (Valc), open the PR at once instead of queueing for VALC's Release")
+        p.add_argument("--no-batch-test", action="store_true",
+                       help="queue without building and testing the batch it joins (HK-59); says so loudly")
     q = sub.add_parser("queue")
     q.add_argument("--drop", metavar="BRANCH")
     y = sub.add_parser("sync")
