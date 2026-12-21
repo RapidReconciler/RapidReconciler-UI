@@ -2,9 +2,13 @@
 """ship.py -- land a change on main without anybody sitting on CI.
 
     python Tools/ship.py [ship] [--title T] [--body-file F] [--timeout-min N] [--now] [--no-batch-test]
+                         [--batch NAME]
                                       run from a worktree, after `git commit`; in Valc it QUEUES (VLC-445)
-                                      unless --now, after testing the batch it joins (HK-59)
-    python Tools/ship.py queue [--drop BRANCH]   list (or drop from) the Valc queue VALC's Release ships
+                                      unless --now, in a named batch (HK-60), after testing every batch in
+                                      shipping order with it (HK-59), and only rows with a release:valc
+                                      Verify after line (VLC-455)
+    python Tools/ship.py queue [--drop BRANCH]   list the Valc queue by batch (or drop a branch); each VALC
+                                      Release ships Batch 1
     python Tools/ship.py sync [--repo NAME] [--dry-run] [--quiet]
     python Tools/ship.py status       one line for the SessionStart hook
     python Tools/ship.py minutes [--refresh]  the Actions budget line (--refresh reads GitHub now)
@@ -921,11 +925,95 @@ def queue_rows(entries):
 
 
 def queue_recommends(entries, now):
-    """-> the recommendation sentence, or None. Same rule as VALC's band (ShipQueueService.recommend)."""
+    """-> the recommendation sentence, or None. Same rule as VALC's band (ShipQueueService.recommend). VLC-458: per
+    batch, and only Batch 1 ships, so only its rows count."""
     if not entries:
         return None
-    rows, n = queue_rows(entries)
-    return "%d rows queued" % n if n >= RECOMMEND_ROWS else None
+    rows, n = queue_rows(queue_batches(entries)[0][1])
+    return "Batch 1 holds %d rows" % n if n >= RECOMMEND_ROWS else None
+
+
+# VLC-458 / HK-60 (owner 2026-12-21: "So when we work the list, we no longer have to stop once the queue is full. We
+# can stage multiple queues to save time. These should be \"smart batches\". For example, all of the sales work being
+# done in the other session should be it's own batch."). Every entry names its batch; a Release ships Batch 1 only.
+# VALC: ShipQueueService.DEFAULT_BATCH and Queue.batches(). Keep the name and the order rule in step.
+DEFAULT_BATCH = "queue"
+BATCH_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def batch_of(e):
+    return (e.get("batch") or "").strip() or DEFAULT_BATCH
+
+
+def queue_batches(entries):
+    """-> [(name, [entries])] in shipping order: by the earliest queued_at among a batch's entries (a re-queue keeps its
+    first), then by where the batch first appears in the file. Entries keep file order inside a batch, the order a
+    Release merges them in."""
+    by, order = {}, []
+    for e in entries:
+        n = batch_of(e)
+        if n not in by:
+            by[n] = []
+            order.append(n)
+        by[n].append(e)
+
+    def key(n):
+        ts = [parse_iso(e["queued_at"]) for e in by[n] if e.get("queued_at")]
+        return (0, min(ts), order.index(n)) if ts else (1, None, order.index(n))
+    return [(n, by[n]) for n in sorted(order, key=lambda n: (key(n)[0], key(n)[1] or now_utc(), key(n)[2]))]
+
+
+def choose_batch(entries, branch, requested, stacked_on):
+    """-> (batch name, None) or (None, refusal). `stacked_on` is [entry] of the queued branches this one's tip carries.
+
+    Kept simple on purpose: the session names the batch (--batch), since it knows what its work belongs with; a batch
+    derived from the worklist's chunks would be one batch per row. Two cases need no name: a branch queued before keeps
+    its batch, and a branch stacked on a queued branch joins that branch's batch, which it must, because it carries
+    those commits and would ship them early (an earlier batch) or after a Release already did (a later one)."""
+    if requested is not None and not BATCH_NAME_RE.match(requested):
+        return None, ("--batch %r is not a batch name: lower-case letters, digits and dashes, like release-band or sales."
+                      % requested)
+    inherited = sorted({batch_of(e) for e in stacked_on})
+    if len(inherited) > 1:
+        return None, ("this branch carries queued branches of %d batches (%s), so no single batch can ship it whole. "
+                      "Rebuild it on one of them." % (len(inherited), ", ".join(inherited)))
+    if inherited:
+        if requested and requested != inherited[0]:
+            return None, ("this branch carries %s, queued in batch %r, so it ships in that batch; --batch %s would ship "
+                          "those commits apart from it." % (", ".join(e["branch"] for e in stacked_on), inherited[0],
+                                                             requested))
+        return inherited[0], None
+    if requested:
+        return requested, None
+    mine = [e for e in entries if e.get("branch") == branch]
+    if mine:
+        return batch_of(mine[0]), None
+    names = [n for n, _ in queue_batches(entries)]
+    return None, ("name the batch this branch ships in: --batch NAME. %s A batch ships whole, one per Release, in "
+                  "the order it was started; related rows go together (the sales session's work in one, the "
+                  "release band's in another)." % (("Queued now: %s." % ", ".join(names)) if names else
+                                                   "Nothing is queued, so any name starts Batch 1."))
+
+
+def batch_neighbours(entries, branch, batch):
+    """-> (before, after): [(branch, sha)] that ship before this branch, and after it, in shipping order. This branch
+    goes at the end of its batch (queue_upsert puts a re-queue last; a new batch is started now, so it is last)."""
+    rest = [e for e in entries if e.get("branch") != branch]
+    mine = [e for e in entries if e.get("branch") == branch]
+    # Its own entry orders its batch too: a re-queue keeps its first queued_at (queue_upsert), a new one is now.
+    me = dict(mine[0] if mine else {"branch": branch, "sha": "", "queued_at": now_utc().isoformat()}, batch=batch)
+    order = [n for n, _ in queue_batches(rest + [me])]
+    by = dict(queue_batches(rest))
+    before, after, seen = [], [], False
+    for n in order:
+        es = [(e["branch"], e["sha"]) for e in by.get(n, [])]
+        if not seen:
+            before += es
+        else:
+            after += es
+        if n == batch:
+            seen = True
+    return before, after
 
 
 def batch_shipped(prs):
@@ -1032,10 +1120,15 @@ def queue_summary(entries, now):
     oldest = min(parse_iso(e["queued_at"]) for e in entries)
     hours = int((now - oldest).total_seconds() // 3600)
     rec = queue_recommends(entries, now)
-    return ("Ship queue: %d row(s) queued for VALC's next Release (%s), %d branch(es), oldest %s. %s"
+    batches = queue_batches(entries)
+    staged = "; ".join("Batch %d %s: %s" % (i + 1, name, ", ".join(queue_rows(es)[0]) or "%d branch(es)" % len(es))
+                       for i, (name, es) in enumerate(batches))
+    return ("Ship queue: %d row(s) queued for VALC's Releases (%s), %d branch(es), oldest %s. %s %s"
             % (n, ", ".join(rows) or "no row IDs", len(entries), "%dh" % hours if hours < 48 else "%dd" % (hours // 24),
+               staged + ".",
                ("VALC's band recommends Release and Deploy: %s." % rec) if rec
-               else "Release ships them as one PR; the band recommends it at %d rows." % RECOMMEND_ROWS))
+               else "Each Release ships Batch 1 as one PR; the band recommends it once Batch 1 holds %d rows."
+               % RECOMMEND_ROWS))
 
 
 # HK-59 (owner 2026-12-21: "Do we need to shore up testing to prevent these failures?", then "No button or
@@ -1100,10 +1193,13 @@ def wait_for_suite_slot(max_wait=900, poll=30):
 
 
 def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_file=None, fetch=True,
-                     wait_slot=None):
+                     wait_slot=None, after=()):
     """-> (ok, lines). `others` is [(branch, sha)] in queue order without this branch; `sha` is this branch's tip.
+    HK-60: `others` is every branch that ships before this one (the batches ahead and its own batch's earlier
+    branches), and `after` the batches behind it, in shipping order, so one tree is what each later Release builds in
+    turn: a later batch this branch breaks is caught here too, and reported as left out.
 
-    Builds origin/main + others + this one in a throwaway worktree at `work_dir`, merging them as ShipBatchService
+    Builds origin/main + others + this one + after in a throwaway worktree at `work_dir`, merging them as ShipBatchService
     does: a queued branch GitHub would refuse, or that conflicts, is left out (VALC leaves it out too) and this one is
     refused. Then it selects suites with the tree's own .github/scripts/js_suite_inputs.py from the tree's diff
     against origin/main (CI diffs the batch PR's merge commit against its first parent: the same files), runs them
@@ -1121,7 +1217,7 @@ def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_
         return False, ["could not make the batch worktree: %s" % first_line(err or out)]
     aux = Path(tempfile.mkdtemp(prefix="ship-batch-"))
     try:
-        return _batch_tree_check(work, aux, list(others), sha, label, node_modules, log_file, wait_slot)
+        return _batch_tree_check(work, aux, list(others), sha, label, node_modules, log_file, wait_slot, list(after))
     finally:
         git(path, "worktree", "remove", "--force", str(work), timeout=300)
         remove_tree(str(work))
@@ -1129,9 +1225,9 @@ def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_
         remove_tree(str(aux))
 
 
-def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wait_slot=None):
+def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wait_slot=None, after=()):
     lines = []
-    for name, s in others + [(label, sha)]:
+    for name, s in others + [(label, sha)] + list(after):
         mine = name == label and s == sha
         if git_out(work, "cat-file", "-e", s + "^{commit}") is None:
             if mine:
@@ -1246,21 +1342,47 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
         return 1
     subjects = git_out(path, "log", "--reverse", "origin/main..HEAD", "--format=%s") or ""
     rows = rows_named(title, subjects, branch=branch)
+    queued = [e for e in load_queue() if e.get("repo", repo) == repo]
+    # HK-60: the batch. A queued branch whose tip this branch carries decides it (see choose_batch).
+    stacked = [e for e in queued if e["branch"] != branch
+               and git(path, "merge-base", "--is-ancestor", e["sha"], sha)[0] == 0]
+    batch, refusal = choose_batch(queued, branch, getattr(args, "batch", None), stacked)
+    if refusal:
+        say("Refusing to queue %s: %s Nothing was pushed or queued." % (branch, refusal))
+        return 1
+    # VLC-455 (owner 2026-12-21: "Then don't add half built items to the queue. Seems like a simple solution."): a row
+    # without its release:valc Verify after line is not finished, so it is not queued. Until then this was a `!!` after
+    # the push, and a half-built row then held VALC's Release from wherever it was being built.
+    try:
+        holding = missing_verify_lines(rows, WORKLIST.read_text(encoding="utf-8"))
+    except Exception as e:
+        say("Refusing to queue %s: whether its rows are finished could not be read (%s: %s). Nothing was pushed or "
+            "queued." % (branch, type(e).__name__, e))
+        return 1
+    if holding:
+        for r, problem in holding.items():
+            say("  %s %s." % (r, problem))
+        say("Refusing to queue %s: the queue carries finished rows only (VLC-455). Write `**Verify after:** release:valc "
+            "<what to check>` on each row's section, run the worklist sync, and ship.py again. Nothing was pushed or "
+            "queued." % branch)
+        return 1
+    # The band's line per row reads these (VLC-458); a stacked branch's own commits only, so a row is listed once.
+    own = git_out(path, *(["log", "--reverse", "--format=%s", "origin/main..HEAD"] + ["^" + e["sha"] for e in stacked]))
+    own_subjects = [s for s in (own or "").splitlines() if s.strip()][:40]
     if getattr(args, "no_batch_test", False):
         say("!! --no-batch-test: this branch is queued WITHOUT building and testing the batch it joins (HK-59). "
             "A clash with another queued branch will surface only as a red batch PR, at ~10 billed minutes.")
     else:
-        others = [(e["branch"], e["sha"]) for e in load_queue()
-                  if e.get("repo", repo) == repo and e["branch"] != branch]
-        say("Testing the batch VALC's Release would build: origin/main + %d queued branch(es) + this one (HK-59)."
-            % len(others))
+        others, after = batch_neighbours(queued, branch, batch)
+        say("Testing the batches VALC's Releases would build: origin/main + %d queued branch(es) ahead of this one in "
+            "batch order + this one (batch %s) + %d behind it (HK-59, HK-60)." % (len(others), batch, len(after)))
         common = git_out(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
         main_clone = Path(common).parent if common else None
         safe = re.sub(r"[^\w.-]", "_", branch)
         ok, lines = batch_tree_check(path, others, sha, branch, STATE_DIR / ("batch-check-%d" % os.getpid()),
                                      node_modules=main_clone / "node_modules" if main_clone else None,
                                      log_file=STATE_DIR / ("batch-check-%s.log" % safe),
-                                     wait_slot=wait_for_suite_slot)
+                                     wait_slot=wait_for_suite_slot, after=after)
         for line in lines:
             say("  " + line)
         if not ok:
@@ -1272,7 +1394,7 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
         say("Push refused: %s. Nothing was queued (a re-queue after a rewrite is never forced)." % first_line(err or out))
         return 1
     entry = {"repo": repo, "branch": branch, "sha": sha, "title": title, "rows": rows,
-             "commits": len(commits), "queued_at": now_utc().isoformat()}
+             "commits": len(commits), "queued_at": now_utc().isoformat(), "batch": batch, "subjects": own_subjects}
     def add(es):
         es = queue_upsert(es, entry)
         return es, es
@@ -1281,16 +1403,8 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
     except RuntimeError as e:
         say("Pushed %s, but it was NOT queued: %s. Run ship.py again." % (branch, e))
         return 1
-    say("Queued %s @ %s: %s%s. No pull request, so no build." % (branch, sha[:7], title,
-                                                                 "" if rows else " (it names no row ID; it counts as one row)"))
-    try:
-        holding = missing_verify_lines(rows, WORKLIST.read_text(encoding="utf-8"))
-    except Exception as e:
-        say("Note: whether these rows still hold Release was not checked (%s: %s)." % (type(e).__name__, e))
-    else:
-        for r, problem in holding.items():
-            say("!! %s %s. Write `**Verify after:** release:valc <what to check>` on its section and run the worklist "
-                "sync, or it holds the Release that would ship it." % (r, problem))
+    say("Queued %s @ %s in batch %s: %s%s. No pull request, so no build." % (
+        branch, sha[:7], batch, title, "" if rows else " (it names no row ID; it counts as one row)"))
     say(queue_summary(entries, now_utc()))
     say("The session is done: VALC's Release merges the queue as one PR, and the sync task deletes this branch and "
         "reports the worktree once that PR merges.")
@@ -1307,9 +1421,11 @@ def cmd_queue(args):
         if n:
             say("Its branch is still on origin; ship it again, or delete it, as the row needs.")
     entries = load_queue()
-    for e in entries:
-        say("  %s @ %s  %s  [%s]  queued %s" % (e["branch"], e["sha"][:7], e.get("title", ""),
-                                               ", ".join(e.get("rows") or []) or "no row", e.get("queued_at", "?")[:16]))
+    for i, (name, es) in enumerate(queue_batches(entries)):
+        say("Batch %d: %s%s" % (i + 1, name, "  (ships next)" if i == 0 else ""))
+        for e in es:
+            say("  %s @ %s  %s  [%s]  queued %s" % (e["branch"], e["sha"][:7], e.get("title", ""),
+                                                   ", ".join(e.get("rows") or []) or "no row", e.get("queued_at", "?")[:16]))
     say(queue_summary(entries, now_utc()))
     return 0
 
@@ -1768,13 +1884,55 @@ def self_test():
     fresh = [dict(a1, queued_at="2026-12-20T09:00:00+00:00", rows=["VLC-%d" % i for i in range(4)])]
     check("recommend: 4 rows, 3 hours old -> no", queue_recommends(fresh, t20), None)
     check("recommend: 5 rows -> yes",
-          queue_recommends([dict(fresh[0], rows=["VLC-%d" % i for i in range(5)])], t20), "5 rows queued")
+          queue_recommends([dict(fresh[0], rows=["VLC-%d" % i for i in range(5)])], t20), "Batch 1 holds 5 rows")
     check("recommend: 1 row, 30 days old -> no (VLC-448: age never recommends)",
           queue_recommends([dict(a1, queued_at="2026-11-20T12:00:00+00:00")], t20), None)
     check("recommend: CONTROL, 5 rows 30 days old -> yes",
           queue_recommends([dict(a1, queued_at="2026-11-20T12:00:00+00:00", rows=["VLC-%d" % i for i in range(5)])], t20),
-          "5 rows queued")
+          "Batch 1 holds 5 rows")
     check("recommend: empty queue -> no", queue_recommends([], t20), None)
+
+    # --- batches (VLC-458, HK-60)
+    band1 = {"branch": "claude/band-1", "sha": "1" * 40, "queued_at": "2026-12-21T09:00:00+00:00", "rows": ["VLC-449"],
+             "batch": "release-band"}
+    sales1 = {"branch": "claude/sales-1", "sha": "2" * 40, "queued_at": "2026-12-21T10:00:00+00:00", "rows": ["VLC-452"],
+              "batch": "sales"}
+    old = {"branch": "claude/old", "sha": "3" * 40, "queued_at": "2026-12-21T11:00:00+00:00", "rows": ["VLC-1"]}
+    band2 = dict(band1, branch="claude/band-2", sha="4" * 40, queued_at="2026-12-21T12:00:00+00:00", rows=["VLC-458"])
+    qb = [sales1, band1, old, band2]
+    check("batches: shipping order by the batch's first queued_at, then file order",
+          [n for n, _ in queue_batches(qb)], ["release-band", "sales", "queue"])
+    check("batches: an entry with no batch is in 'queue'", batch_of(old), "queue")
+    check("batches: entries keep file order inside a batch",
+          [e["branch"] for e in queue_batches(qb)[0][1]], ["claude/band-1", "claude/band-2"])
+    check("recommend: Batch 1 only, 3 + 4 rows in two batches -> no",
+          queue_recommends([dict(band1, rows=["VLC-1", "VLC-2", "VLC-3"]),
+                            dict(sales1, rows=["VLC-4", "VLC-5", "VLC-6", "VLC-7"])], t20), None)
+    check("recommend: CONTROL, the same 7 rows in one batch -> yes",
+          queue_recommends([dict(band1, rows=["VLC-1", "VLC-2", "VLC-3"]),
+                            dict(sales1, rows=["VLC-4", "VLC-5", "VLC-6", "VLC-7"], batch="release-band")], t20),
+          "Batch 1 holds 7 rows")
+    check("choose: --batch names it", choose_batch(qb, "claude/new", "sales", []), ("sales", None))
+    check("choose: a re-queue keeps its batch", choose_batch(qb, "claude/sales-1", None, []), ("sales", None))
+    check("choose: a branch stacked on a queued one joins its batch", choose_batch(qb, "claude/new", None, [band2]),
+          ("release-band", None))
+    nb, why = choose_batch(qb, "claude/new", "sales", [band2])
+    check("choose: --batch apart from the branch it carries is refused", (nb, "carries claude/band-2" in (why or "")),
+          (None, True))
+    nb, why = choose_batch(qb, "claude/new", None, [band2, sales1])
+    check("choose: carrying branches of two batches is refused", (nb, "2 batches" in (why or "")), (None, True))
+    nb, why = choose_batch(qb, "claude/new", None, [])
+    check("choose: unnamed and new is refused, listing the batches", (nb, "--batch NAME" in (why or ""),
+          "release-band, sales, queue" in (why or "")), (None, True, True))
+    check("choose: a name that is not one is refused", choose_batch(qb, "claude/new", "Sales Work!", [])[0], None)
+    check("neighbours: a new sales branch goes after band and sales, before 'queue'",
+          batch_neighbours(qb, "claude/new", "sales"),
+          ([("claude/band-1", "1" * 40), ("claude/band-2", "4" * 40), ("claude/sales-1", "2" * 40)],
+           [("claude/old", "3" * 40)]))
+    check("neighbours: a new batch goes last", batch_neighbours(qb, "claude/new", "ai")[1], [])
+    check("neighbours: a re-queued band branch is tested with the batches behind it",
+          batch_neighbours(qb, "claude/band-1", "release-band"),
+          ([("claude/band-2", "4" * 40)], [("claude/sales-1", "2" * 40), ("claude/old", "3" * 40)]))
     body = ("Queued changes.\n\n<!-- ship-queue\nship-queue: claude/a-1 %s\nship-queue: claude/b-2 %s\n-->\n"
             % ("a" * 40, "c" * 40))
     prs = [{"number": 900, "headRefName": "claude/batch-20261220-1500", "headRefOid": "f" * 40, "body": body},
@@ -1819,8 +1977,10 @@ def self_test():
         check("queue file: two writes under the lock round-trip", [e["branch"] for e in load_queue()],
               ["claude/a-1", "claude/b-2"])
         check("queue file: the lock is released", QUEUE_LOCK.exists(), False)
-        check("queue summary names the rows and the threshold",
-              "2 row(s) queued for VALC's next Release (VLC-1)" in queue_summary(load_queue(), t20), True)
+        summary = queue_summary(load_queue(), t20)
+        check("queue summary names the rows, the batches and the threshold",
+              ("2 row(s) queued for VALC's Releases (VLC-1)" in summary, "Batch 1 queue: VLC-1" in summary,
+               "once Batch 1 holds 5 rows" in summary), (True, True, True))
     finally:
         QUEUE_FILE, QUEUE_LOCK = real_q, real_l
         import shutil
@@ -1922,6 +2082,13 @@ def self_test():
         ok6, t6 = batch_tree_check(w, [], sb, "b", bt / "batch", wait_slot=lambda: "waited 30 s for another suite")
         t6 = "\n".join(t6)
         check("batch test: a wait that ended runs the suites and says it waited", (ok6, "waited 30 s" in t6), (True, True))
+        # HK-60: a branch of an earlier batch is tested with the batches behind it, so it cannot break a later one.
+        ok7, t7 = batch_tree_check(w, [], sb, "b", bt / "batch", after=[("a", sa)])
+        t7 = "\n".join(t7)
+        check("batch test: a later batch this branch breaks fails it (HK-60)", (ok7, "FAILED: test-a.js" in t7),
+              (False, True))
+        check("batch test: control, a later batch it does not break passes",
+              batch_tree_check(w, [], sp, "p", bt / "batch", after=[("a", sa)])[0], True)
         check("batch test: the throwaway worktree is removed",
               ((bt / "batch").exists(), len(g("worktree", "list").splitlines())), (False, 1))
     except Exception as e:
@@ -2133,6 +2300,9 @@ def main(argv):
                        help="in a queued repo (Valc), open the PR at once instead of queueing for VALC's Release")
         p.add_argument("--no-batch-test", action="store_true",
                        help="queue without building and testing the batch it joins (HK-59); says so loudly")
+        p.add_argument("--batch", metavar="NAME",
+                       help="in a queued repo (Valc), the batch this branch ships in, like release-band or sales "
+                            "(HK-60); a re-queue or a branch stacked on a queued one keeps its batch")
     q = sub.add_parser("queue")
     q.add_argument("--drop", metavar="BRANCH")
     y = sub.add_parser("sync")
