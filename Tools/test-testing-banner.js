@@ -11,6 +11,7 @@
  *   B5 CONTROL: no ?testing (a customer's copy, or a production VALC's link) draws nothing
  *   B6 the four sales pages load the script, from ../Tools/
  *   B7 ARM: with the script's insert removed, B2 goes red
+ *   B9 VLC-452: the DRAFT watermark, once, right after the bar, fixed and click-through; ARM: without its insert, red
  *
  *   node Tools/test-testing-banner.js
  */
@@ -22,7 +23,7 @@ const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = fs.readFileSync(path.join(__dirname, 'testing-banner.js'), 'utf8');
-const WORDS_QA = 'For internal testing only · QA · Not for customers';
+const WORDS_QA = 'DRAFT · For internal testing only · QA · Not for customers';
 
 let pass = 0, fail = 0;
 function check(what, ok, detail) {
@@ -73,6 +74,7 @@ function run(src, search, readyState) {
 }
 
 function banners(doc) { return doc.body.children.filter((c) => c.className === 'rr-testing-banner'); }
+function marks(doc) { return doc.body.children.filter((c) => c.className === 'rr-draft-mark'); }
 
 console.log('B1 the word on the link decides');
 {
@@ -118,6 +120,7 @@ console.log('B4 drawing twice');
   const { document, window } = run(SRC, '?testing=qa', 'complete');
   window.rrTestingBanner.draw(document, 'QA');
   check('still one banner', banners(document).length === 1);
+  check('still one watermark', marks(document).length === 1);
 }
 
 console.log('B5 CONTROL: no ?testing');
@@ -150,6 +153,25 @@ for (const page of PAGES) {
   // history.replaceState with a URL that names neither the query nor only a fragment drops the query.
   const bad = (html.match(/history\.replaceState\([^;]*?['"] ['"]/g) || []);
   check(page + ': no replaceState(..., \' \')', bad.length === 0, bad.join(' | '));
+}
+
+console.log('B9 VLC-452: the DRAFT watermark');
+{
+  const { document } = run(SRC, '?testing=qa', 'complete');
+  const m = marks(document);
+  const style = (m[0] && m[0].getAttribute('style')) || '';
+  check('one watermark', m.length === 1, 'found ' + m.length);
+  check('right after the bar, the bar still first', document.body.children[0].className === 'rr-testing-banner'
+    && document.body.children[1] === m[0]);
+  check('it says DRAFT', m[0] && m[0].textContent === 'DRAFT');
+  check('fixed, so it prints on every page', /position:fixed/.test(style), style);
+  check('takes no clicks', /pointer-events:none/.test(style), style);
+  check('hidden from screen readers (the bar says it)', m[0] && m[0].getAttribute('aria-hidden') === 'true');
+  check('prints in colour', /print-color-adjust:exact/.test(style));
+  const armed = SRC.replace('doc.body.insertBefore(mark, doc.body.firstChild);', '');
+  check('ARM: the arm changed the script', armed !== SRC);
+  check('ARM: without its insert, "one watermark" goes red',
+    marks(run(armed, '?testing=qa', 'complete').document).length === 0);
 }
 
 console.log('B7 ARM: the insert removed');
