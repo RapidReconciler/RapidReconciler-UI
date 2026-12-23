@@ -1819,7 +1819,7 @@ window.RRV8 = window.RRV8 || {};
     '- When the reconciliation variance is off, there is NO manual step. RapidReconciler recomputes the entire period timeline on every refresh, so the variance clears on the next run. A variance that survives a refresh is not something to clear here — escalate it to the customer\'s IT department to investigate. Never prescribe a re-roll (retired — the recompute made it obsolete) or Reload Cardex (a separate cardex data-integrity utility, not a roll-forward corrective) for a variance.',
     '- When both are off, clear the GL first — the GL balance feeds the variance, so posting the repost and reloading the GL usually squares the variance too.',
     '- This is analyst / operations maintenance, never a journal entry: the accountant does not journal a balance that doesn\'t roll forward.',
-    '- Audience is a JDE-fluent finance analyst: answer in 2-4 sentences, plain accounting language; standard JD Edwards program and table references (Repost Account Balances (R099102), Account Balances (F0902), Account Ledger (F0911)) are fine; no SQL or endpoint terms.'
+    '- Audience is a JDE-fluent finance analyst: answer in at most 3 short bullets, plain accounting language; standard JD Edwards program and table references (Repost Account Balances (R099102), Account Balances (F0902), Account Ledger (F0911)) are fine; no SQL or endpoint terms.'
   ].join('\n');
   // ASOF_GROUNDING — the AI's compact copy of the perpetual / as-of definitions.
   // Prepended to the As-Of page's AI reads (inventory-asof.html asofAsk) so the
@@ -2232,7 +2232,7 @@ window.RRV8 = window.RRV8 || {};
  * for anything with more than one finding, because a paragraph holding two findings
  * makes the analyst re-read it to separate them. Plain "- " lines, not markdown:
  * every answer surface renders textContent, so a markdown bullet would show its
- * asterisk. Surfaces still set their own LENGTH, which is a materiality judgement.
+ * asterisk. LENGTH is settled here too since UI-287 (AI_LENGTH, below); a surface may only ask for less.
  *
  * The default YIELDS to a surface that states its own layout, and five of them
  * legitimately do, because their reply is PARSED and not just printed: the Home
@@ -2247,6 +2247,19 @@ window.RRV8 = window.RRV8 || {};
  * sends four words and reads the reply as a liveness probe. Neither takes it.
  */
 window.RRV8 = window.RRV8 || {};
+/*
+ * RRV8.AI_LENGTH (UI-287): how LONG an answer may be, on every surface. Owner 2026-12-21: "Responses to users need to
+ * be Juniorized. There should be no novels. Bullet lists where possible", Transaction Variance included, sized for the
+ * side panel. Until then length was each surface's own call, and several asked for 2-5 sentences of prose. It is part
+ * of AI_REGISTER, and its own constant because the Administrator assistant takes this rule and not the register
+ * (the register's first line is false for an IT administrator). A surface may be shorter; only the audit cover, which
+ * is printed in a report and not read in the panel, is written as prose, and its prompt says so.
+ */
+window.RRV8.AI_LENGTH = [
+  '- LENGTH: at most 4 bullets, each ONE sentence of 20 words or fewer. Fewer is better. The answer is read at a glance in a narrow side panel.',
+  '- The first bullet is the answer or the action to take. Then the reason, only if it helps the reader act. Leave out background, caveats and figures nobody asked for.',
+  '- When the task above asks for a complete list (every component, every account) or its own reply format, keep that list or format whole, one short line per item. The limit covers everything around it.'
+].join('\n');
 window.RRV8.AI_REGISTER = [
   'HOW TO WRITE THE ANSWER:',
   '- The reader knows JD Edwards and inventory reconciliation. They are new to RapidReconciler, not to the domain. Never explain what a work order, an AAI or the item ledger is.',
@@ -2257,6 +2270,7 @@ window.RRV8.AI_REGISTER = [
   '- If the evidence does not support a cause, say what is known and what to check next. Never invent a mechanism to fill the sentence.',
   '- No preamble and no restating the question. Plain text only: no headings, no bold, no markdown.',
   '- Unless the task above specifies its own layout, put each finding on its own line beginning with "- ", with no blank line between them. One finding, one sentence. Never a paragraph that holds two findings.',
+  window.RRV8.AI_LENGTH,
   '- Quote the figures given, exactly as given, unless the task above asks for rounded amounts; then rounding is the only change allowed. Never add two of them together into a total the surface does not show.'
 ].join('\n');
 // UI-260 (2026-11-02). Both lines above said "below" and the second said only "exactly as given". This block is

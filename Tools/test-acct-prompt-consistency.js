@@ -186,8 +186,8 @@ async function runCases(html, config) {
   const rules = fmt.split('\n').filter((l) => l.startsWith('• If it asks'));
   const first = rules.filter((r) => /work FIRST/.test(r));
   const list = rules.filter((r) => /WHICH accounts are out of balance/.test(r));
-  check('P6 "which account first" has its own rule: 2-3 sentences, no bullets, no list, and it is not the list rule',
-    { n: first.length, short: first.some((r) => /2-3 plain sentences/.test(r) && /NO bullets and NO list/.test(r)),
+  check('P6 "which account first" has its own rule: at most 3 bullets, never a list of accounts, and it is not the list rule (UI-287)',
+    { n: first.length, short: first.some((r) => /AT MOST 3 bullets/.test(r) && /never a list of accounts/.test(r)),
       merged: rules.some((r) => /work first, or which accounts are out of balance/i.test(r)) },
     { n: 1, short: true, merged: false });
   check('P7 "which accounts are out of balance" keeps a list whose bullets carry only account, amount and materiality',
