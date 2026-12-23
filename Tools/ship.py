@@ -64,6 +64,9 @@ So the waiting moves off the session:
          `build and test` would select, read-trace gate included. A merge GitHub would refuse (more than one merge
          base: its /merges answered 409 where local git merged cleanly), a conflict, or a red suite refuses the
          queue and nothing is pushed. Local, so no Actions minutes. `--no-batch-test` skips it, loudly.
+         VLC-471 (2026-12-23): a Valc change says what a tester opens and sees on QA, `--qa "Sales, Pricing: ..."` once per
+         thing, or `--no-qa-check`. QA's checklist lists those lines; until then a batch read "9 queued changes" there and a
+         compose-file change was an item nobody could check. A re-queue keeps what the branch said before.
 
   sync   what the session used to do after every merge, done by a scheduled task
          every 5 minutes instead (see install-task), for all six repos:
@@ -755,6 +758,27 @@ def write_row_prs():
                             encoding="utf-8")
 
 
+def qa_checks_of(qa, none, previous=None):
+    """VLC-471 -> (the checks, refusal). `qa`: the --qa lines; `none`: --no-qa-check; `previous`: what the branch's queue
+    entry said, kept by a re-queue that says nothing new. An empty list means nothing shows on QA."""
+    lines = [re.sub(r"\s+", " ", q).replace("-->", "").strip() for q in qa or []]
+    if lines and none:
+        return None, "--qa and --no-qa-check contradict each other."
+    if none:
+        return [], None
+    if lines:
+        return (lines, None) if all(lines) else (None, "a --qa line is empty.")
+    if previous is not None:
+        return list(previous), None
+    return None, ("say what QA checks (VLC-471): --qa \"<page>: <what a tester sees>\", once per thing, or --no-qa-check "
+                  "when nothing shows on QA.")
+
+
+def qa_block(checks):
+    """The pull request body's block. ShipBatchService.qaBlock writes the same one, qa_checklist_notes.py reads both."""
+    return "<!-- qa-checks\n%s-->\n" % "".join("- %s\n" % c for c in checks)
+
+
 def cmd_ship(args):
     path = git_out(Path.cwd(), "rev-parse", "--show-toplevel")
     if not path:
@@ -794,8 +818,19 @@ def cmd_ship(args):
         # The budget line where the decision to open one more PR build is made. Cache only: never waits.
         say("\n".join(budget_summary(load_minutes(), now_utc())[0]))
 
+    checks = None
+    if repo in QUEUE_REPOS:
+        try:
+            before = [e for e in load_queue() if e.get("branch") == branch]
+        except (RuntimeError, ValueError) as e:
+            say("Refusing: %s." % e)
+            return 1
+        checks, refusal = qa_checks_of(args.qa, args.no_qa_check, before[0].get("qa_checks") if before else None)
+        if refusal:
+            say("Refusing: %s Nothing was pushed or queued." % refusal)
+            return 1
     if repo in QUEUE_REPOS and not args.now:
-        return cmd_queue_branch(args, path, repo, branch, commits, sha)
+        return cmd_queue_branch(args, path, repo, branch, commits, sha, checks)
 
     if repo == "RapidReconciler-UI":
         bodies = git_out(path, "log", "origin/main..HEAD", "--format=%B") or ""
@@ -831,12 +866,15 @@ def cmd_ship(args):
             body = "Commits:\n\n" + subjects
         if "Generated with [Claude Code]" not in body:
             body = body.rstrip() + FOOTER
+        if checks is not None:
+            body = body.rstrip() + "\n\n" + qa_block(checks)
         fd, tmp = tempfile.mkstemp(suffix=".md")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(body)
         try:
             rc, out, err = gh("pr", "create", "-R", "%s/%s" % (OWNER, repo), "--base", "main",
-                              "--head", branch, "--title", title, "--body-file", tmp, timeout=120)
+                              "--head", branch, "--title", title, "--body-file", tmp,
+                              *(["--label", "no-qa-check"] if checks == [] else []), timeout=120)
         finally:
             os.unlink(tmp)
         if rc != 0:
@@ -1550,7 +1588,7 @@ def _prepare_preview(path, fetch):
         "; it adds a migration, so VALC will not preview it" if rec["migrations"] else "")
 
 
-def cmd_queue_branch(args, path, repo, branch, commits, sha):
+def cmd_queue_branch(args, path, repo, branch, commits, sha, checks):
     """`ship` in a queued repo: push the branch, open NO pull request (so no build), and queue it for VALC's Release."""
     existing, err = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, repo), "--head", branch, "--state", "open",
                             "--json", "number")
@@ -1623,7 +1661,8 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha):
         say("Push refused: %s. Nothing was queued (a re-queue after a rewrite is never forced)." % first_line(err or out))
         return 1
     entry = {"repo": repo, "branch": branch, "sha": sha, "title": title, "rows": rows,
-             "commits": len(commits), "queued_at": now_utc().isoformat(), "batch": batch, "subjects": own_subjects}
+             "commits": len(commits), "queued_at": now_utc().isoformat(), "batch": batch, "subjects": own_subjects,
+             "qa_checks": checks}
     def add(es):
         es = queue_upsert(es, entry)
         return es, es
@@ -1757,7 +1796,7 @@ def sync_one(repo, dirname, dry_run):
             else:
                 try:
                     gone = with_queue(lambda es: queue_prune(es, shipped, own))
-                except RuntimeError as e:
+                except (RuntimeError, ValueError) as e:
                     r["errors"].append("ship queue not pruned: %s" % e)
             for e, num in gone:
                 b = e["branch"]
@@ -2199,6 +2238,12 @@ def self_test():
     check("verify lines: CONTROL, VLC-2 given release:valc is fine",
           missing_verify_lines(["VLC-2"], wl.replace("**More to ship:** the UI half", "**Verify after:** release:valc x")),
           {})
+    check("VLC-471: a Valc change that does not say what QA checks is refused", qa_checks_of(None, False)[0], None)
+    check("VLC-471: its lines, on one line each", qa_checks_of(["Sales:  a\n b", "c -->"], False), (["Sales: a b", "c"], None))
+    check("VLC-471: nothing to see is an empty list, not a missing one", qa_checks_of(None, True), ([], None))
+    check("VLC-471: both at once is refused", qa_checks_of(["a"], True)[0], None)
+    check("VLC-471: a re-queue keeps what it said, none included", (qa_checks_of(None, False, ["a"])[0], qa_checks_of(None, False, [])[0]), (["a"], []))
+    check("VLC-471: the block", (qa_block(["a", "b"]), qa_block([])), ("<!-- qa-checks\n- a\n- b\n-->\n", "<!-- qa-checks\n-->\n"))
     global QUEUE_FILE, QUEUE_LOCK
     real_q, real_l = QUEUE_FILE, QUEUE_LOCK
     qdir = tempfile.mkdtemp()
@@ -2651,6 +2696,10 @@ def main(argv):
                        help="in a queued repo (Valc), open the PR at once instead of queueing for VALC's Release")
         p.add_argument("--no-batch-test", action="store_true",
                        help="queue without building and testing the batch it joins (HK-59); says so loudly")
+        p.add_argument("--qa", action="append", metavar="CHECK",
+                       help="Valc: one thing a tester opens and sees on QA, a line of QA's checklist; repeat it (VLC-471)")
+        p.add_argument("--no-qa-check", action="store_true",
+                       help="Valc: nothing this changes shows on QA, so its checklist leaves it out")
         p.add_argument("--batch", metavar="NAME",
                        help="in a queued repo (Valc), the batch this branch ships in, like release-band or sales "
                             "(HK-60); a re-queue or a branch stacked on a queued one keeps its batch")
