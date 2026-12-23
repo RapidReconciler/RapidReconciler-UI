@@ -1159,6 +1159,130 @@ def remove_tree(path):
 GIT_IDENT = ["-c", "user.name=ship.py", "-c", "user.email=ship.py@localhost"]
 
 
+# HK-61: batch #1307 passed every node suite here and went red on three Java tests, at ~10 billed minutes. So the batch
+# test runs the Java tests the batch reaches too: `test`, never `package` (the live service holds the jar open), offline,
+# and always with -Dtest, so it is one narrowed run and not the full suite.
+JAVA_TEST_TIMEOUT = 900      # seconds for Maven to compile the tree and run the selected classes
+JAVA_MAIN, JAVA_TEST, JAVA_RESOURCES = "src/main/java/", "src/test/java/", "src/main/resources/"
+MVN = None                   # the command that runs Maven, as a list; None finds mvn on PATH (the self-test sets it)
+JDK_HOMES = ["C:/Program Files/Eclipse Adoptium/jdk-*", "C:/Development/jdk-*"]
+# Surefire's own default class names.
+JAVA_TEST_CLASS = re.compile(r"^(?:Test\w*|\w*(?:Test|Tests|TestCase))$")
+# A drive letter written in a Java string, as a pattern ("^[A-Za-z]:[...") or as a path ("C:\\x").
+JAVA_DRIVE_LETTER = re.compile(r'"[^"\n]*(?:\[A-Za-z\]|\[a-zA-Z\]|\[A-Z\]|(?<![A-Za-z])[A-Z]):(?:\\\\|/|\[)')
+JAVA_REAL_PATH = re.compile(r"@TempDir|createTemp(?:File|Directory)|toAbsolutePath|getAbsolutePath|getCanonicalPath|toRealPath")
+
+
+def java_tests_for(changed, sources):
+    """-> sorted test class names. `changed` is the batch's file list, `sources` {path: text} of src/test/java. A test
+    runs when the batch changes it, when it names a class the batch changes (main code or a test helper), or when it
+    names a resource file the batch changes (a page it renders, a migration it applies)."""
+    words, files = set(), set()
+    for f in changed:
+        if f.endswith(".java") and f.startswith((JAVA_MAIN, JAVA_TEST)):
+            words.add(Path(f).stem)
+        elif f.startswith(JAVA_RESOURCES):
+            files.add(f.rsplit("/", 1)[-1])
+    if not words and not files:
+        return []
+    parts = [r"\b(?:%s)\b" % "|".join(sorted(map(re.escape, words)))] if words else []
+    parts += [r"(?<![\w.-])%s(?![\w-])" % re.escape(f) for f in sorted(files)]
+    named = re.compile("|".join(parts))
+    return sorted({Path(f).stem for f, text in sources.items()
+                   if JAVA_TEST_CLASS.match(Path(f).stem) and (f in changed or named.search(text))})
+
+
+def java_windows_only(changed, tests, mains):
+    """-> [(test class, main class)]: a test the batch changes that builds a real path and names a class holding a
+    drive-letter rule. It passes on this Windows box and can fail on CI's Linux, which is what broke #1307. A flag, not a
+    refusal: the test may well guard for it."""
+    drive = [Path(f).stem for f, text in mains.items() if JAVA_DRIVE_LETTER.search(text)]
+    return [(Path(f).stem, m) for f, text in sorted(tests.items())
+            if f in changed and JAVA_REAL_PATH.search(text) for m in sorted(drive) if re.search(r"\b%s\b" % re.escape(m), text)]
+
+
+def java_home_for(release, homes=None):
+    """-> the JDK to build with: the one whose major version is the pom's, else the lowest newer one, else None. The
+    box's JAVA_HOME is the agent's JDK 21 and VALC needs 25 (\"release version 25 not supported\", 2026-12-22)."""
+    if homes is None:
+        import glob
+        homes = [os.environ.get("JAVA_HOME") or ""] + [h for g_ in JDK_HOMES for h in sorted(glob.glob(g_))]
+    found = []
+    for h in homes:
+        try:
+            m = re.search(r'JAVA_VERSION="(?:1\.)?(\d+)', (Path(h) / "release").read_text(encoding="utf-8")) if h else None
+        except OSError:
+            m = None
+        if m and int(m.group(1)) >= release:
+            found.append((int(m.group(1)), str(h)))
+    return min(found, key=lambda x: x[0])[1] if found else None
+
+
+def java_sources(work, rel):
+    root = Path(work) / rel
+    return {f.relative_to(work).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in root.rglob("*.java")}
+
+
+def java_batch_test(work, changed, log_file=None):
+    """-> (ok, lines). Compiles the batch tree and runs the Java tests the batch reaches (HK-61)."""
+    lines = []
+    if not (work / "pom.xml").exists() or not any(
+            f == "pom.xml" or f.startswith((JAVA_MAIN, JAVA_TEST, JAVA_RESOURCES)) for f in changed):
+        return True, lines
+    tests = java_sources(work, JAVA_TEST)
+    names = java_tests_for(changed, tests)
+    compiles = any(f == "pom.xml" or f.endswith(".java") for f in changed)
+    if not names and not compiles:
+        lines.append("no Java test names a file the batch changes.")
+        return True, lines
+    for test, main in java_windows_only(changed, tests, java_sources(work, JAVA_MAIN)):
+        lines.append("!! %s builds a real file path and uses %s, which has a drive-letter rule. It can pass on this "
+                     "Windows box and fail on CI's Linux, as batch #1307 did; no run here can show it. Check it." % (test, main))
+    m = re.search(r"<java\.version>\s*(\d+)", (work / "pom.xml").read_text(encoding="utf-8", errors="replace"))
+    env = {}
+    if m:
+        home = java_home_for(int(m.group(1)))
+        if not home:
+            return False, lines + ["cannot run the batch's Java tests: its pom needs JDK %s and none was found (JAVA_HOME, %s)."
+                                   % (m.group(1), ", ".join(JDK_HOMES))]
+        env["JAVA_HOME"] = home
+    mvn = MVN or [shutil.which("mvn") or "mvn"]
+    goal = ["test", "-Dtest=" + ",".join(names), "-Dsurefire.failIfNoSpecifiedTests=true"] if names else ["test-compile"]
+    started = time.time()
+    rc, out, err = run(mvn + ["-B", "-o"] + goal, cwd=str(work), env_extra=env, timeout=JAVA_TEST_TIMEOUT)
+    text = (out or "") + (err or "")
+    where = ""
+    if log_file:
+        try:
+            Path(log_file).write_text(text, encoding="utf-8")
+            where = "Full output: %s" % log_file
+        except OSError:
+            pass
+    what = "%d Java test class(es)" % len(names) if names else "the Java compile"
+    if rc != 0:
+        if rc == 124:
+            return False, lines + ["%s did not finish in %d s. %s" % (what, JAVA_TEST_TIMEOUT, where)]
+        errors = []
+        for l in text.splitlines():
+            l = l.strip()
+            if l.startswith("[ERROR]") and len(l) > 8 and l not in errors and not re.search(
+                    r"Tests run:|<<< |To see the full|Re-run Maven|For more information|\[Help \d+\]|^\[ERROR\] (?:Failures|Errors):|"
+                    r"See .*surefire|-> \[|dump", l):
+                errors.append(l)
+        return False, lines + ["%s failed on the batch tree:" % what] + ["  " + e[:240] for e in errors[:8]] \
+            + ([] if errors else ["  " + l[:240] for l in text.strip().splitlines()[-4:]]) + ([where] if where else [])
+    if not names:
+        lines.append("the batch tree's Java compiles (%d s); no Java test names a file it changes." % (time.time() - started))
+        return True, lines
+    # The last "Tests run:" line is surefire's total; a run that executed nothing must not read as a pass.
+    totals = re.findall(r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)", text)
+    ran, skipped = (int(totals[-1][0]), int(totals[-1][1])) if totals else (0, 0)
+    if not ran:
+        return False, lines + ["Maven passed but reported no test run for %s. %s" % (what, where)]
+    lines.append("%s passed on the batch tree: %d test(s), %d skipped (%d s)." % (what, ran, skipped, time.time() - started))
+    return True, lines
+
+
 def wait_for_suite_slot(max_wait=900, poll=30):
     """-> a note, or None. Waits while another full suite (a Maven test run, or a run-all.js) runs on the box: six at
     once starved it on 2026-11-11 ([[feedback_parallel_agents_box_load]]). It reads the build lock's own process scan
@@ -1203,7 +1327,8 @@ def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_
     does: a queued branch GitHub would refuse, or that conflicts, is left out (VALC leaves it out too) and this one is
     refused. Then it selects suites with the tree's own .github/scripts/js_suite_inputs.py from the tree's diff
     against origin/main (CI diffs the batch PR's merge commit against its first parent: the same files), runs them
-    with the tree's own src/test/js/run-all.js, and, where the tree has the tracer, runs CI's read-trace gate."""
+    with the tree's own src/test/js/run-all.js, and, where the tree has the tracer, runs CI's read-trace gate.
+    HK-61: before the node suites it compiles the tree and runs the Java tests the batch reaches (java_batch_test)."""
     if fetch:
         rc, out, err = git(path, "fetch", "-q", "origin", timeout=300)
         if rc != 0:
@@ -1258,6 +1383,19 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     changed = git_out(work, "diff", "--name-only", "origin/main", "HEAD")
     if changed is None:
         return False, lines + ["could not diff the batch tree against origin/main."]
+    files = [f for f in changed.splitlines() if f.strip()]
+    if wait_slot:
+        try:
+            note = wait_slot()
+        except TimeoutError as e:
+            return False, lines + [str(e)]
+        if note:
+            lines.append(note)
+    # HK-61: Java first. It is the shorter run, so a red one is known sooner.
+    ok, said = java_batch_test(work, files, log_file=str(log_file)[:-4] + "-java.log" if log_file else None)
+    lines += said
+    if not ok:
+        return False, lines
     selector = work / ".github" / "scripts" / "js_suite_inputs.py"
     if not selector.exists():
         lines.append("this tree has no suite selector, so no node suite runs (CI would run none either).")
@@ -1284,13 +1422,6 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     if tracer.exists():
         env["JS_READ_TRACE"] = str(trace_file)
         env["NODE_OPTIONS"] = '--require "%s"' % str(tracer).replace("\\", "/")
-    if wait_slot:
-        try:
-            note = wait_slot()
-        except TimeoutError as e:
-            return False, lines + [str(e)]
-        if note:
-            lines.append(note)
     started = time.time()
     rc, out, err = run(["node", "src/test/js/run-all.js"], cwd=str(work), env_extra=env, timeout=BATCH_SUITE_TIMEOUT)
     text = (out or "") + (err or "")
@@ -2088,6 +2219,33 @@ def self_test():
         import shutil
         remove_tree(qdir)
 
+    # --- HK-61: which Java tests a batch reaches, and what only Linux would fail
+    T, M = JAVA_TEST + "x/", JAVA_MAIN + "x/"
+    src = {T + "FooTest.java": "Foo f;", T + "FooLiveTest.java": "new Foo()", T + "FoodTest.java": "Food f;",
+           T + "Helper.java": "Foo f;", T + "PageTest.java": 'render("help-page.html")', T + "UsesHelperTest.java": "Helper h;"}
+    check("java tests: a changed class runs the tests that name it, never a helper or a longer name",
+          java_tests_for([M + "Foo.java"], src), ["FooLiveTest", "FooTest"])
+    check("java tests: a changed test runs itself", java_tests_for([T + "FoodTest.java"], src), ["FoodTest"])
+    check("java tests: a changed test helper runs the tests that use it", java_tests_for([T + "Helper.java"], src), ["UsesHelperTest"])
+    check("java tests: a changed page runs the test that names it", java_tests_for([JAVA_RESOURCES + "static/docs/help-page.html"], src),
+          ["PageTest"])
+    check("java tests: a node suite or a doc runs none", java_tests_for(["src/test/js/test-a.js", "docs/a.md"], src), [])
+    # #1307's own two lines: the rule in ValcRebuild and the path in ValcPreviewServiceTest.
+    rule = {M + "ValcRebuild.java": r'Pattern SAFE_PATH = Pattern.compile("^[A-Za-z]:[\\/][\w\\/.-]+$");',
+            M + "Plain.java": 'String url = "http://localhost:8080/x"; String s = "Note: a/b";'}
+    real = {T + "ValcPreviewServiceTest.java": 'dir = Path.of("target").toAbsolutePath(); ValcRebuild.SAFE_PATH.matcher(x); Plain p;'}
+    check("java linux: #1307's test is flagged against its drive-letter rule, and a URL is not a drive letter",
+          java_windows_only(list(real), real, rule), [("ValcPreviewServiceTest", "ValcRebuild")])
+    check("java linux: control, the same test unchanged by the batch is not flagged", java_windows_only([], real, rule), [])
+    with tempfile.TemporaryDirectory() as jd:
+        for n_, v_ in (("j8", "1.8.0_491"), ("j21", "21.0.11"), ("j25", "25.0.2")):
+            (Path(jd) / n_).mkdir()
+            (Path(jd) / n_ / "release").write_text('JAVA_VERSION="%s"' % v_, encoding="utf-8")
+        homes = ["", str(Path(jd) / "gone")] + [str(Path(jd) / n_) for n_ in ("j21", "j8", "j25")]
+        check("java home: VALC's 25 is found although JAVA_HOME is the agent's 21",
+              Path(java_home_for(25, homes) or "none").name, "j25")
+        check("java home: none new enough is None", java_home_for(26, homes), None)
+
     # --- HK-59: the batch test, on a throwaway repo shaped like the two failures of 2026-12-21
     bt = Path(tempfile.mkdtemp(prefix="ship-hk59-"))
     try:
@@ -2133,6 +2291,10 @@ def self_test():
             "for (const n of failed) console.log('  FAILED: ' + n);\nprocess.exitCode = failed.length ? 1 : 0;\n")
         put("page.html", "<script>\nfunction b() { return 1; }\n</script>\n")
         put("src/test/js/test-base.js", "console.log('ok');\n")
+        put("pom.xml", "<project/>\n")
+        put("src/main/java/x/Foo.java", "class Foo {}\n")
+        put("src/test/java/x/FooTest.java", "class FooTest { Foo f; }\n")
+        put("src/test/java/x/OtherTest.java", "class OtherTest { /* FAIL: never selected */ }\n")
         g("add", "-A")
         g("commit", "-q", "-m", "main")
         g("branch", "-M", "main")
@@ -2191,6 +2353,41 @@ def self_test():
               (False, True))
         check("batch test: control, a later batch it does not break passes",
               batch_tree_check(w, [], sp, "p", bt / "batch", after=[("a", sa)])[0], True)
+        # HK-61: #1307's shape, a Java test that fails on the batch tree. The stand-in Maven runs a class by reading it:
+        # a class whose source says FAIL fails. The selection, the refusal and the report are the shipped code.
+        global MVN
+        fake = bt / "mvn.py"
+        fake.write_text(
+            "import os, pathlib, sys\n"
+            "t = [a[7:] for a in sys.argv if a.startswith('-Dtest=')]\n"
+            "if 'package' in sys.argv or 'verify' in sys.argv or '-o' not in sys.argv: sys.exit(9)\n"
+            "src = {p.stem: p.read_text() for p in pathlib.Path('src/test/java').rglob('*.java')}\n"
+            "names = t[0].split(',') if t else []\n"
+            "bad = [n for n in names if 'FAIL' in src[n]]\n"
+            "for n in bad: print('[ERROR]   %s.reads:12 expected: <1> but was: <2>' % n)\n"
+            "run = 0 if any('NOTHING' in src[n] for n in names) else len(names)\n"
+            "if names and run: print('Tests run: %d, Failures: %d, Errors: 0, Skipped: 0' % (run, len(bad)))\n"
+            "sys.exit(1 if bad else 0)\n", encoding="utf-8")
+        real_mvn, MVN = MVN, [sys.executable, str(fake)]
+        try:
+            foo, footest = "src/main/java/x/Foo.java", "src/test/java/x/FooTest.java"
+            sr = commit("jr", "main", {footest: "class FooTest { Foo f; /* FAIL */ }\n"}, "jr")
+            sn = commit("jn", "main", {footest: "class FooTest { Foo f; /* NOTHING */ }\n"}, "jn")
+            sm = commit("jm", "main", {foo: "class Foo { int a; }\n"}, "jm")
+            g("switch", "-q", "main")
+            g("push", "-q", "origin", "jr", "jn", "jm")
+            okj, tj = bt_run([], "jr", sr)
+            check("batch test: a changed Java test that fails refuses the branch and is named (HK-61)",
+                  (okj, "FooTest.reads:12" in tj, "Java test class(es) failed" in tj), (False, True, True))
+            okj, tj = bt_run([], "jm", sm)
+            check("batch test: control, a changed class runs its own test, not a failing one that never names it",
+                  (okj, "1 Java test class(es) passed on the batch tree: 1 test(s)" in tj), (True, True))
+            okj, tj = bt_run([], "jn", sn)
+            check("batch test: a Maven run that ran no test is not a pass", (okj, "reported no test run" in tj), (False, True))
+            okj, tj = batch_tree_check(w, [], sp, "p", bt / "batch", after=[("jr", sr)])
+            check("batch test: a later batch's failing Java test is caught too", okj, False)
+        finally:
+            MVN = real_mvn
         check("batch test: the throwaway worktree is removed",
               ((bt / "batch").exists(), len(g("worktree", "list").splitlines())), (False, 1))
 
