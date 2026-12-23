@@ -140,7 +140,7 @@
     return 'You are RapidReconciler AI, answering a question about RapidReconciler itself.\n'
       + where + (scope.length ? ' In scope: ' + scope.join(', ') + '.' : '') + '\n'
       + 'You have no figures from this page. Answer how-to and "what does this mean" questions from what RapidReconciler does, '
-      + 'in 2-4 plain sentences. If the question needs figures, say which part of the page shows them; never invent a number.\n'
+      + 'in 1 to 3 short bullets. If the question needs figures, say which part of the page shows them; never invent a number.\n'
       + (window.RRV8 && RRV8.dataAccessLine ? RRV8.dataAccessLine(level) + '\n' : '')
       + docs
       + 'Question: ' + q + '\n'

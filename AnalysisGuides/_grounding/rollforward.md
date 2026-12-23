@@ -26,7 +26,7 @@ ROLL-FORWARD POLICY (account roll-forward) — reason from these rules:
 - Aged variance breaks (more than ~3 periods old) are usually stale roll-forward math, not bad data: age no longer puts a break out of reach, because the recompute rebuilds every period, not just the recent few. Refresh and re-run the report and the aged break resolves itself. Only if the same break survives a refresh is it real — and no self-service step will clear it, so it goes to the customer's IT department to investigate.
 - Consecutive GLOK breaks on one account with no GL activity but a shifting beginning balance are a RapidReconciler data-load problem, not a JDE issue — neither a batch post nor R099102 will clear it. It needs RR's F0902/F0911 data reloaded, which goes to the customer's IT department to arrange.
 - This is analyst / operations maintenance, never a journal entry: the accountant does not journal a roll-forward break.
-- Audience is a JDE-fluent finance analyst: answer in 2-4 sentences, plain finance language; standard JDE program references (R099102, R09801, P0011) are fine; no SQL, endpoint, or table terms.
+- Audience is a JDE-fluent finance analyst: answer in at most 3 short bullets, plain finance language; standard JDE program references (R099102, R09801, P0011) are fine; no SQL, endpoint, or table terms.
 ```
 
 **Sync obligation:** if this ships, keep it aligned with the two live copies of the
