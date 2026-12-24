@@ -2210,6 +2210,26 @@
     else if (!admin) renderReadiness();
   }
 
+  // UI-290: "I'll do this later" and Finish put the setup steps away and show the
+  // administrator Home. They used not to: Later only moved to the next step, and
+  // Finish reloaded this page, which counted the team again and brought the steps
+  // back. A customer with one administrator could never reach their Home.
+  // Remembered per database in this browser, for every database of the sign-in
+  // (the team is the same people on all of them). Read only while the team is
+  // still one person: a second member ends the steps by itself.
+  function _setupLater() {
+    try { var m = JSON.parse(localStorage.getItem('rrv8.setupLater') || '{}'); return (m && typeof m === 'object') ? m : {}; } catch (_) { return {}; }
+  }
+  function _setupDbKey(d) { return String((d && (d.uuid || d.n)) || ''); }
+  function setupPutAway() { var k = _setupDbKey(activeDb()); return !!k && _setupLater()[k] === 1; }
+  function putSetupAway() {
+    var m = _setupLater();
+    [activeDb()].concat(_instanceDbs()).forEach(function (d) { var k = _setupDbKey(d); if (k) m[k] = 1; });
+    try { localStorage.setItem('rrv8.setupLater', JSON.stringify(m)); } catch (_) {}
+    FORCE_FIRSTRUN = false; _firstRun = false; _wzStep = 0;
+    renderRoleView();
+  }
+
   // Detect onboarding: an admin whose team has only the seeded RR
   // Administrator. Data + licensing are handled upstream, so "set up your
   // team" is the whole first-run job. Defaults to steady-state on any error.
@@ -2226,7 +2246,7 @@
       // Internal' here; that role is now "Power User" and a customer may assign it,
       // so filtering by role name would hide real team members. VALC removes GSI
       // staff from this list itself, by email domain, before it answers.
-      _firstRun = list.length <= 1;
+      _firstRun = list.length <= 1 && !setupPutAway();
       paintTeamHealth(list);
       renderRoleView();
     }).catch(function () { _firstRun = false; renderRoleView(); });
@@ -4744,11 +4764,11 @@
     $('wzNext').addEventListener('click', function (e) {
       e.preventDefault();
       var done = _wzStep >= WZ_STEPS.length;
-      if (done) { window.location.href = 'home.html'; return; }  // finish → steady Home
+      if (done) { putSetupAway(); return; }  // finish → steady Home
       _wzStep++; renderWizard();
     });
     $('wzBack').addEventListener('click', function () { if (_wzStep > 0) { _wzStep--; renderWizard(); } });
-    $('wzLater').addEventListener('click', function () { _wzStep++; renderWizard(); });
+    $('wzLater').addEventListener('click', putSetupAway);
 
     // Database card "Details" drawer — delegated (renderDbMeta rebuilds the
     // button's innerHTML on every paint, so the listener lives on the stable
