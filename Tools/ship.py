@@ -129,6 +129,8 @@ State lives in C:/source/repos/_ship/ (outside every repo, like HANDOFF.md).
 """
 import argparse
 import calendar
+import contextlib
+import io
 import json
 import math
 import os
@@ -281,6 +283,24 @@ def git(path, *args, timeout=180):
 def git_out(path, *args):
     rc, out, _ = git(path, *args)
     return out.strip() if rc == 0 else None
+
+
+class GitFailed(RuntimeError):
+    """A git command whose answer decides something did not run. Never an empty answer (HK-62)."""
+
+
+def git_must(path, *args, ok=(0,), timeout=180):
+    """git_out for an answer that decides something: raises GitFailed where git_out returns None. On 2026-12-23 a git
+    call failed on a loaded box and ship.py read it as "no commits", so it said there was nothing to ship."""
+    rc, out, err = git(path, *args, timeout=timeout)
+    if rc not in ok:
+        raise GitFailed("`git %s` failed (exit %d): %s" % (" ".join(args), rc, first_line(err or out) or "no message"))
+    return out.strip()
+
+
+def merge_bases(path, sha):
+    """Exit 1 is git's answer for "no common commit"; anything else but 0 is a failure."""
+    return git_must(path, "merge-base", "--all", "HEAD", sha, ok=(0, 1)).split()
 
 
 def gh(*args, timeout=90):
@@ -782,6 +802,14 @@ def qa_block(checks):
 
 
 def cmd_ship(args):
+    try:
+        return _cmd_ship(args)
+    except GitFailed as e:
+        say("Stopped: %s. That says nothing about the branch, which is not shipped. Run ship.py again." % e)
+        return 1
+
+
+def _cmd_ship(args):
     path = git_out(Path.cwd(), "rev-parse", "--show-toplevel")
     if not path:
         say("Not inside a git repository.")
@@ -796,18 +824,18 @@ def cmd_ship(args):
             "clone must stay on Dev for the sync to fast-forward it." % (branch or "a detached HEAD"))
         return 1
 
-    git(path, "fetch", "-q", "origin", "main")
-    commits = (git_out(path, "rev-list", "--reverse", "origin/main..HEAD") or "").split()
+    git_must(path, "fetch", "-q", "origin", "main")     # an old origin/main would answer the next line wrongly
+    commits = git_must(path, "rev-list", "--reverse", "origin/main..HEAD").split()
     if not commits:
         say("Nothing to ship: %s has no commits that origin/main lacks." % branch)
         return 1
     sha = commits[-1]
-    dirty = git_out(path, "status", "--porcelain", "--untracked-files=no")
+    dirty = git_must(path, "status", "--porcelain", "--untracked-files=no")
     if dirty:
         say("Note: these tracked changes are NOT committed and will not ship:\n  " +
             dirty.replace("\n", "\n  "))
 
-    subjects = [git_out(path, "log", "-1", "--format=%s", c) or "" for c in commits]
+    subjects = [git_must(path, "log", "-1", "--format=%s", c) for c in commits]
     problems, note = rows_unready(branch, subjects + [args.title or ""])
     if note:
         say(note)
@@ -835,7 +863,7 @@ def cmd_ship(args):
         return cmd_queue_branch(args, path, repo, branch, commits, sha, checks)
 
     if repo == "RapidReconciler-UI":
-        bodies = git_out(path, "log", "origin/main..HEAD", "--format=%B") or ""
+        bodies = git_must(path, "log", "origin/main..HEAD", "--format=%B")
         say("Release-Note trailer: %s" % ("present" if re.search(r"(?m)^Release-Note:", bodies)
                                           else "none, so no release-notes entry"))
 
@@ -856,7 +884,7 @@ def cmd_ship(args):
         if args.title:
             title = args.title
         elif len(commits) == 1:
-            title = git_out(path, "log", "-1", "--format=%s", sha)
+            title = git_must(path, "log", "-1", "--format=%s", sha)
         else:
             say("%d commits: pass --title, because the PR title becomes the squash commit's "
                 "subject on main." % len(commits))
@@ -864,7 +892,7 @@ def cmd_ship(args):
         if args.body_file:
             body = Path(args.body_file).read_text(encoding="utf-8")
         else:
-            subjects = git_out(path, "log", "--reverse", "origin/main..HEAD", "--format=- %s") or ""
+            subjects = git_must(path, "log", "--reverse", "origin/main..HEAD", "--format=- %s")
             body = "Commits:\n\n" + subjects
         if "Generated with [Claude Code]" not in body:
             body = body.rstrip() + FOOTER
@@ -1258,6 +1286,17 @@ def java_home_for(release, homes=None):
     return min(found, key=lambda x: x[0])[1] if found else None
 
 
+def java_env(work):
+    """-> (env, problem): the JDK the tree's pom asks for."""
+    m = re.search(r"<java\.version>\s*(\d+)", (work / "pom.xml").read_text(encoding="utf-8", errors="replace"))
+    if not m:
+        return {}, None
+    home = java_home_for(int(m.group(1)))
+    if not home:
+        return {}, "its pom needs JDK %s and none was found (JAVA_HOME, %s)" % (m.group(1), ", ".join(JDK_HOMES))
+    return {"JAVA_HOME": home}, None
+
+
 def java_sources(work, rel):
     root = Path(work) / rel
     return {f.relative_to(work).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in root.rglob("*.java")}
@@ -1278,14 +1317,9 @@ def java_batch_test(work, changed, log_file=None):
     for test, main in java_windows_only(changed, tests, java_sources(work, JAVA_MAIN)):
         lines.append("!! %s builds a real file path and uses %s, which has a drive-letter rule. It can pass on this "
                      "Windows box and fail on CI's Linux, as batch #1307 did; no run here can show it. Check it." % (test, main))
-    m = re.search(r"<java\.version>\s*(\d+)", (work / "pom.xml").read_text(encoding="utf-8", errors="replace"))
-    env = {}
-    if m:
-        home = java_home_for(int(m.group(1)))
-        if not home:
-            return False, lines + ["cannot run the batch's Java tests: its pom needs JDK %s and none was found (JAVA_HOME, %s)."
-                                   % (m.group(1), ", ".join(JDK_HOMES))]
-        env["JAVA_HOME"] = home
+    env, problem = java_env(work)
+    if problem:
+        return False, lines + ["cannot run the batch's Java tests: %s." % problem]
     mvn = MVN or [shutil.which("mvn") or "mvn"]
     goal = ["test", "-Dtest=" + ",".join(names), "-Dsurefire.failIfNoSpecifiedTests=true"] if names else ["test-compile"]
     started = time.time()
@@ -1321,6 +1355,78 @@ def java_batch_test(work, changed, log_file=None):
         return False, lines + ["Maven passed but reported no test run for %s. %s" % (what, where)]
     lines.append("%s passed on the batch tree: %d test(s), %d skipped (%d s)." % (what, ran, skipped, time.time() - started))
     return True, lines
+
+
+# HK-63: batch #1320 spent a build to report two library holes a local scan finds in seconds. So a batch that changes a
+# library, or the baseline of accepted holes, is scanned here with the gate's own command, version and gate script.
+# `package` is safe HERE only: the batch tree is a throwaway, not the clone whose jar the live service holds open.
+SCAN_INPUTS = ("pom.xml", ".trivyignore.yaml")
+SCAN_ACTION, SCAN_GATE = ".github/actions/dep-scan/action.yml", ".github/scripts/gate_dep_scan.py"
+TRIVY = None                 # the command that runs Trivy, as a list; None finds it (the self-test sets it)
+
+
+def trivy_for(version):
+    """-> (command, problem): the scanner at exactly the gate's version. Another version finds a different set."""
+    kept = STATE_DIR / "tools" / ("trivy-" + version) / "trivy.exe"
+    cmd = TRIVY or ([str(kept)] if kept.exists() else [shutil.which("trivy") or "trivy"])
+    rc, out, err = run(cmd + ["--version"], timeout=60)
+    m = re.search(r"Version:\s*(\S+)", out or "")
+    if rc != 0 or not m:
+        return None, "Trivy %s is not at %s and none on PATH runs" % (version, kept)
+    if m.group(1) != version:
+        return None, "Trivy on PATH is %s and the gate uses %s; put that release at %s" % (m.group(1), version, kept)
+    return cmd, None
+
+
+def dependency_scan(work, changed):
+    """-> (ok, lines). Builds the batch tree's jar and puts it through the tree's own dependency gate."""
+    if not any(f in SCAN_INPUTS for f in changed) or not (work / SCAN_ACTION).exists():
+        return True, []
+
+    def cannot(why):
+        return False, ["the batch changes a library or the scan baseline and was NOT scanned: %s." % why]
+    m = re.search(r"(?ms)^  trivy-version:.*?^    default:\s*'?([\d.]+)", (work / SCAN_ACTION).read_text(encoding="utf-8"))
+    if not m:
+        return cannot("%s names no Trivy version" % SCAN_ACTION)
+    version = m.group(1)
+    trivy, problem = trivy_for(version)
+    if problem:
+        return cannot(problem)
+    env, problem = java_env(work)
+    if problem:
+        return cannot(problem)
+    started = time.time()
+    rc, out, err = run((MVN or [shutil.which("mvn") or "mvn"]) + ["-B", "-o", "-q", "-DskipTests", "package"],
+                       cwd=str(work), env_extra=env, timeout=JAVA_TEST_TIMEOUT)
+    if rc != 0:
+        said = [l.strip()[:240] for l in ((out or "") + (err or "")).splitlines() if l.strip()]
+        ok, lines = cannot("its jar did not build")
+        return ok, lines + ["  " + l for l in said[:4]]
+    import zipfile
+    jar, libs = None, 0
+    for j in sorted((work / "target").glob("*.jar")):
+        with zipfile.ZipFile(j) as z:
+            n = sum(1 for e in z.namelist() if e.startswith("BOOT-INF/lib/") and e.endswith(".jar"))
+        if n > libs:
+            jar, libs = j, n
+    if libs < 10:       # the gate's own floor: a jar without its libraries scans clean
+        return cannot("no jar under target/ holds its libraries (%d found)" % libs)
+    report = work / "target" / "gated.json"
+    rc, out, err = run(trivy + ["rootfs", "--scanners", "vuln", "--severity", "CRITICAL,HIGH", "--ignorefile",
+                                ".trivyignore.yaml", "--format", "json", "--output", str(report), str(jar)],
+                       cwd=str(work), timeout=600)
+    if rc != 0 or not report.exists():
+        last = [l.strip() for l in (err or out).splitlines() if l.strip()][-1:]
+        return cannot("Trivy failed (exit %d): %s" % (rc, last[0][:240] if last else "no message"))
+    rc, out, err = run([sys.executable, str(work / SCAN_GATE), str(report), jar.name, version, str(libs),
+                        str(work / "target" / "scan.md"), str(work / "target" / "scan.txt"), ""],
+                       cwd=str(work), timeout=60, env_extra={"PYTHONIOENCODING": "utf-8"})
+    said = [l.rstrip() for l in (out or err).splitlines() if l.strip()]
+    if rc != 0:
+        return False, ["the dependency gate refuses the batch's jar, as it would refuse the batch PR:"] \
+            + ["  " + l[:240] for l in said[:12]]
+    return True, ["the dependency gate passes the batch's jar: %d libraries, Trivy %s (%d s)."
+                  % (libs, version, time.time() - started)]
 
 
 def wait_for_suite_slot(max_wait=900, poll=30):
@@ -1399,7 +1505,7 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
                 return False, lines + ["%s: its tip %s is not in this repository." % (name, s[:8])]
             lines.append("left out, as VALC will leave it out: %s (its queued commit %s is not on origin)" % (name, s[:8]))
             continue
-        bases = (git_out(work, "merge-base", "--all", "HEAD", s) or "").split()
+        bases = merge_bases(work, s)
         if len(bases) > 1:
             why = ("it has %d merge bases with the branches merged before it (%s), and GitHub's merge refuses that "
                    "(409), so VALC leaves it out. Merging one queued branch into another does this"
@@ -1433,6 +1539,10 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
             lines.append(note)
     # HK-61: Java first. It is the shorter run, so a red one is known sooner.
     ok, said = java_batch_test(work, files, log_file=str(log_file)[:-4] + "-java.log" if log_file else None)
+    lines += said
+    if not ok:
+        return False, lines
+    ok, said = dependency_scan(work, files)      # HK-63
     lines += said
     if not ok:
         return False, lines
@@ -1516,6 +1626,13 @@ def prepare_preview(path=None, fetch=False):
     """Keeps PREVIEW_DIR at origin/main + Batch 1 -> one line saying what it did. Never raises."""
     try:
         return _prepare_preview(Path(path) if path else WORKSPACE / "RapidReconciler-Valc", fetch)
+    except GitFailed as e:
+        # The tree may be half built, so no record stands for it; the next sync tries again.
+        try:
+            PREVIEW_FILE.unlink()
+        except OSError:
+            pass
+        return "preview: ERROR %s" % e
     except Exception as e:
         return "preview: ERROR %s" % e
 
@@ -1527,7 +1644,7 @@ def _prepare_preview(path, fetch):
             PREVIEW_FILE.unlink()
         return "preview: nothing queued"
     if fetch:
-        git(path, "fetch", "-q", "origin", timeout=300)
+        git_must(path, "fetch", "-q", "origin", timeout=300)
     name, es = batches[0]
     want = [{"branch": e["branch"], "sha": e["sha"]} for e in es]
     rows = []
@@ -1569,7 +1686,7 @@ def _prepare_preview(path, fetch):
         if git_out(PREVIEW_DIR, "cat-file", "-e", s + "^{commit}") is None:
             left.append("%s (its queued commit %s is not on origin)" % (b, s[:8]))
             continue
-        bases = (git_out(PREVIEW_DIR, "merge-base", "--all", "HEAD", s) or "").split()
+        bases = merge_bases(PREVIEW_DIR, s)
         if len(bases) > 1:
             left.append("%s (%d merge bases, which GitHub's merge refuses)" % (b, len(bases)))
             continue
@@ -1581,9 +1698,9 @@ def _prepare_preview(path, fetch):
         rec["why"] = "VALC's Release would leave out " + "; ".join(left)
         write_preview(rec)
         return "preview: " + rec["why"]
-    added = git_out(PREVIEW_DIR, "diff", "--name-only", "--diff-filter=A", "origin/main", "HEAD", "--", VALC_MIGRATIONS)
-    rec.update(ok=True, head=git_out(PREVIEW_DIR, "rev-parse", "HEAD"),
-               migrations=[l.rsplit("/", 1)[-1] for l in (added or "").splitlines() if l.strip()])
+    added = git_must(PREVIEW_DIR, "diff", "--name-only", "--diff-filter=A", "origin/main", "HEAD", "--", VALC_MIGRATIONS)
+    rec.update(ok=True, head=git_must(PREVIEW_DIR, "rev-parse", "HEAD"),
+               migrations=[l.rsplit("/", 1)[-1] for l in added.splitlines() if l.strip()])
     write_preview(rec)
     return "preview: Batch 1 (%s: %s) is ready to preview at %s%s" % (
         name, ", ".join(rows) or "no rows", rec["head"][:8],
@@ -1604,12 +1721,12 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha, checks):
     if args.title:
         title = args.title
     elif len(commits) == 1:
-        title = git_out(path, "log", "-1", "--format=%s", sha)
+        title = git_must(path, "log", "-1", "--format=%s", sha)
     else:
         say("%d commits: pass --title. The batch merges this branch under that title, and the batch's squash commit on "
             "main lists it." % len(commits))
         return 1
-    subjects = git_out(path, "log", "--reverse", "origin/main..HEAD", "--format=%s") or ""
+    subjects = git_must(path, "log", "--reverse", "origin/main..HEAD", "--format=%s")
     rows = rows_named(title, subjects, branch=branch)
     queued = [e for e in load_queue() if e.get("repo", repo) == repo]
     # HK-60: the batch. A queued branch whose tip this branch carries decides it (see choose_batch).
@@ -1636,8 +1753,8 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha, checks):
             "queued." % branch)
         return 1
     # The band's line per row reads these (VLC-458); a stacked branch's own commits only, so a row is listed once.
-    own = git_out(path, *(["log", "--reverse", "--format=%s", "origin/main..HEAD"] + ["^" + e["sha"] for e in stacked]))
-    own_subjects = [s for s in (own or "").splitlines() if s.strip()][:40]
+    own = git_must(path, *(["log", "--reverse", "--format=%s", "origin/main..HEAD"] + ["^" + e["sha"] for e in stacked]))
+    own_subjects = [s for s in own.splitlines() if s.strip()][:40]
     if getattr(args, "no_batch_test", False):
         say("!! --no-batch-test: this branch is queued WITHOUT building and testing the batch it joins (HK-59). "
             "A clash with another queued branch will surface only as a red batch PR, at ~10 billed minutes.")
@@ -1818,8 +1935,12 @@ def sync_one(repo, dirname, dry_run):
     # Local branches.
     if not dry_run:
         git(path, "worktree", "prune")
-    checked_out, _ = parse_worktrees(git_out(path, "worktree", "list", "--porcelain") or "")
-    refs = git_out(path, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/claude/") or ""
+    try:
+        checked_out, _ = parse_worktrees(git_must(path, "worktree", "list", "--porcelain"))
+        refs = git_must(path, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/claude/")
+    except GitFailed as e:
+        r["errors"].append("branch cleanup skipped: %s" % e)
+        return r
     local = [line.split() for line in refs.splitlines() if line.strip()]
     if local:
         merged, err = merged_prs(repo)
@@ -2323,6 +2444,51 @@ def self_test():
               Path(java_home_for(25, homes) or "none").name, "j25")
         check("java home: none new enough is None", java_home_for(26, homes), None)
 
+    # --- HK-63: the dependency gate on the batch's jar, with stand-ins for Maven, Trivy and the tree's gate script
+    global MVN, TRIVY
+    with tempfile.TemporaryDirectory() as sd:
+        tree, real_tools = Path(sd) / "tree", (MVN, TRIVY)
+        for rel, text in {
+                "pom.xml": "<project/>",
+                SCAN_ACTION: "inputs:\n  jar:\n    default: '1'\n  trivy-version:\n    description: x\n    default: '0.74.0'\n",
+                SCAN_GATE: "import json, sys\nv = json.load(open(sys.argv[1]))\nprint(v or 'ok')\nsys.exit(1 if v else 0)\n",
+                "mvn.py": "import os, sys, zipfile\nassert 'package' in sys.argv and '-DskipTests' in sys.argv\n"
+                          "os.makedirs('target', exist_ok=True)\nz = zipfile.ZipFile('target/app.jar', 'w')\n"
+                          "for i in range(int(open('libs.txt').read())): z.writestr('BOOT-INF/lib/l%d.jar' % i, '')\nz.close()\n",
+                "trivy.py": "import json, sys\nif '--version' in sys.argv: print('Version: ' + open('%s').read()); sys.exit()\n"
+                            "found = open('found.txt').read()\nif found == 'BROKEN': sys.exit('FATAL no database')\n"
+                            "json.dump(found, open(sys.argv[sys.argv.index('--output') + 1], 'w'))\n"
+                            % (tree / "version.txt").as_posix()}.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(text, encoding="utf-8")
+
+        def scan(found="", libs="12", version="0.74.0", changed=("pom.xml",)):
+            for n_, v_ in (("found", found), ("libs", libs), ("version", version)):
+                (tree / (n_ + ".txt")).write_text(v_, encoding="utf-8")
+            ok_, said_ = dependency_scan(tree, list(changed))
+            return ok_, "\n".join(said_)
+        MVN, TRIVY = [sys.executable, str(tree / "mvn.py")], [sys.executable, str(tree / "trivy.py")]
+        try:
+            hole = "CRITICAL CVE-1 tomcat@11.0.26 fixed in 11.0.29"
+            ok_s, t_s = scan(hole)
+            check("HK-63: a vulnerable library refuses the batch and is named with its hole and fix", (ok_s, hole in t_s), (False, True))
+            ok_s, t_s = scan(hole, changed=(".trivyignore.yaml",))
+            check("HK-63: a change to the baseline alone is scanned too", ok_s, False)
+            ok_s, t_s = scan()
+            check("HK-63: control, a clean jar passes and says it was scanned", (ok_s, "12 libraries, Trivy 0.74.0" in t_s), (True, True))
+            check("HK-63: control, a batch that changes no library is not scanned", scan(hole, changed=("page.html",)), (True, ""))
+            for label, kw, why in (("a scanner that cannot run", {"found": "BROKEN"}, "FATAL no database"),
+                                   ("a jar without its libraries", {"libs": "3"}, "no jar under target/"),
+                                   ("another Trivy version", {"version": "0.77.0"}, "is 0.77.0 and the gate uses 0.74.0")):
+                ok_s, t_s = scan(**kw)
+                check("HK-63: %s refuses and is never read as clean" % label,
+                      (ok_s, "NOT scanned" in t_s, why in t_s), (False, True, True))
+            TRIVY = [str(tree / "no-such-trivy.exe")]
+            ok_s, t_s = scan()
+            check("HK-63: a missing scanner refuses and says so", (ok_s, "NOT scanned" in t_s), (False, True))
+        finally:
+            MVN, TRIVY = real_tools
+
     # --- HK-59: the batch test, on a throwaway repo shaped like the two failures of 2026-12-21
     bt = Path(tempfile.mkdtemp(prefix="ship-hk59-"))
     try:
@@ -2432,7 +2598,6 @@ def self_test():
               batch_tree_check(w, [], sp, "p", bt / "batch", after=[("a", sa)])[0], True)
         # HK-61: #1307's shape, a Java test that fails on the batch tree. The stand-in Maven runs a class by reading it:
         # a class whose source says FAIL fails. The selection, the refusal and the report are the shipped code.
-        global MVN
         fake = bt / "mvn.py"
         fake.write_text(
             "import os, pathlib, sys\n"
@@ -2465,6 +2630,43 @@ def self_test():
             check("batch test: a later batch's failing Java test is caught too", okj, False)
         finally:
             MVN = real_mvn
+        # --- HK-62: a git call that failed is not an empty answer. cmd_ship itself, on this repo.
+        global git
+        real_git, here = git, os.getcwd()
+
+        def ship_with(broken, rc_=128, msg="fatal: unable to create thread"):
+            def fake(path_, *a_, timeout=180):
+                if a_[0] == broken:
+                    return rc_, "", msg
+                if a_[0] == "fetch":
+                    return 0, "", ""
+                if a_[0] == "remote":
+                    return 0, "https://github.com/%s/RapidReconciler-UI.git" % OWNER, ""
+                return real_git(path_, *a_, timeout=timeout)
+            globals()["git"] = fake
+            said_ = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(said_):
+                    rc2 = cmd_ship(argparse.Namespace(title=None, body_file=None, now=False))
+            finally:
+                globals()["git"] = real_git
+            return rc2, said_.getvalue()
+        g("switch", "-q", "-C", "claude/HK-0-abc", "main")
+        os.chdir(str(w))
+        try:
+            rc_n, said_n = ship_with(None)
+            check("HK-62: control, a branch with nothing on it still says Nothing to ship",
+                  (rc_n, "Nothing to ship: claude/HK-0-abc" in said_n), (1, True))
+            for broken, rc_b in (("rev-list", 128), ("rev-list", 124), ("fetch", 128), ("status", 128)):
+                if broken == "status":
+                    commit("claude/HK-0-abc", "main", {"z.txt": "z\n"}, "z")
+                rc_n, said_n = ship_with(broken, rc_b)
+                check("HK-62: git %s failing (exit %d) stops the run, names the call and git's message" % (broken, rc_b),
+                      (rc_n, "`git %s" % broken in said_n, "unable to create thread" in said_n, "Nothing to ship" in said_n),
+                      (1, True, True, False))
+        finally:
+            os.chdir(here)
+            g("switch", "-q", "main")
         check("batch test: the throwaway worktree is removed",
               ((bt / "batch").exists(), len(g("worktree", "list").splitlines())), (False, 1))
 
