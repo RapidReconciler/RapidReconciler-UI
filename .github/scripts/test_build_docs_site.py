@@ -96,7 +96,7 @@ class RealRepository(Patched):
         code, _, err = run_build(self.out)
         self.assertEqual(code, 0, err)
         tree = ET.parse(os.path.join(self.out, 'web.config'))
-        docs = [e.get('value') for e in tree.iter('add')]
+        docs = [e.get('value') for e in tree.findall('.//defaultDocument/files/add')]
         self.assertEqual(docs, ['rapidreconciler-help.html'])
         self.assertTrue(os.path.isfile(os.path.join(self.out, docs[0])))
         errs = [e for e in tree.iter('error') if e.get('statusCode') == '404']
@@ -104,6 +104,9 @@ class RealRepository(Patched):
         self.assertTrue(os.path.isfile(os.path.join(self.out, errs[0].get('path').lstrip('/'))))
         # ExecuteURL served the page with a 200 on the live site (2026-12-24); File keeps the 404.
         self.assertEqual(errs[0].get('responseMode'), 'File')
+        # V8's sign-in page, another origin, reads release-notes.html for its What's new.
+        self.assertEqual([(e.get('name'), e.get('value')) for e in tree.findall('.//customHeaders/add')],
+                         [('Access-Control-Allow-Origin', '*')])
 
     def test_a_loaded_file_left_off_the_list_refuses_and_is_named(self):
         b.TOOLS_FILES[:] = [t for t in b.TOOLS_FILES if t != 'Tools/doc-chrome.js']

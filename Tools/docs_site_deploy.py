@@ -50,6 +50,8 @@ TOKEN_RESOURCE = "https://management.azure.com/"
 MANIFEST = "docs-site-manifest.json"
 MUST_SERVE = ["", "rapidreconciler-help.html", "HelpDesk/connection-check.html",
               "GSIRRSales/rr-installation-prep.html", "RRV8/config.js", "Scenarios/scenarios-index.json"]
+# V8's sign-in page, another origin, reads this for its What's new, so any site must be allowed to.
+CROSS_SITE = "release-notes.html"
 MUST_NOT_SERVE = ["CLAUDE.md", "docs/plans/", "Tools/open-prs.py", "v8-release.properties"]
 
 RETRY_MINUTES = 30      # the same commit is not retried sooner after a failure
@@ -253,6 +255,10 @@ class Deployer:
                 code = http_call("%s/%s" % (self.site, p))[0]
                 if code != want:
                     wrong.append("/%s answers %d, not %d" % (p, code, want))
+        code, headers, _ = http_call("%s/%s" % (self.site, CROSS_SITE), {"Origin": "https://v8.example.test"})
+        if code != 200 or headers.get("Access-Control-Allow-Origin") != "*":
+            wrong.append("V8 cannot read /%s for its What's new (HTTP %d, no Access-Control-Allow-Origin)"
+                         % (CROSS_SITE, code))
         if wrong:
             raise DeployError("%s is live but wrong: %s" % (sha[:7], "; ".join(wrong)))
 
@@ -361,6 +367,7 @@ def self_test():
         def reset(self):
             self.files, self.kudu, self.uploads, self.polls = {}, 200, 0, 0
             self.location, self.ignore_upload, self.auth_seen, self.slow = None, False, [], 0
+            self.cross_site = {"Access-Control-Allow-Origin": "*"}
     fake = Fake()
     fake.reset()
 
@@ -393,7 +400,7 @@ def self_test():
                     time.sleep(0.6)
                 return self.answer(202 if fake.polls < 3 else 200)
             name = path.lstrip("/") or "rapidreconciler-help.html"
-            self.answer(200, fake.files[name]) if name in fake.files else self.answer(404)
+            self.answer(200, fake.files[name], **fake.cross_site) if name in fake.files else self.answer(404)
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -427,7 +434,7 @@ def self_test():
 
         repo.mkdir()
         g("init", "-q")
-        for p in MUST_SERVE:
+        for p in MUST_SERVE + [CROSS_SITE]:
             if p:
                 (repo / "site" / p).parent.mkdir(parents=True, exist_ok=True)
                 (repo / "site" / p).write_text("page", encoding="utf-8")
@@ -500,6 +507,12 @@ def self_test():
         line = dep.step()
         check("serving the right commit does not clear that", "/CLAUDE.md answers 200, not 404" in line, line)
         (repo / "site" / "CLAUDE.md").unlink()
+
+        fake.cross_site = {}
+        commit("site/header.html", "header")
+        line = dep.step()
+        check("a site V8 cannot read the release notes from fails the deploy", "V8 cannot read /release-notes.html" in line, line)
+        fake.reset()
 
         fake.location = "http://localhost:%d/api/steal" % server.server_port      # another host name
         commit("site/eight.html", "eight")
