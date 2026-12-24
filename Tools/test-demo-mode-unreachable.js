@@ -16,7 +16,7 @@
  *      ENFORCEMENT at all.
  *
  * Both are now closed by routing every derivation through RRENV.mode()
- * (config.js), which reads RR_CONFIG.mode and bottoms out at 'staging'.
+ * (config.js), which reads RR_CONFIG.mode, then the host name, and bottoms out at 'prod'.
  *
  * WHAT THIS ASSERTS.
  *   A1  RRENV.mode() returns the configured value on the shipped config
@@ -212,11 +212,12 @@ check('A1 shipped dev config resolves to its configured mode',
 check('A1 a prod deploy resolves to prod',
       modeWith({ mode: 'prod' }), 'prod');
 
-// The four shapes a broken deploy actually takes.
-check('A2 RR_CONFIG absent      -> not demo', modeWith('ABSENT'), 'staging');
-check('A2 RR_CONFIG empty {}    -> not demo', modeWith({}), 'staging');
-check('A2 mode null             -> not demo', modeWith({ mode: null }), 'staging');
-check('A2 mode blank string     -> not demo', modeWith({ mode: '' }), 'staging');
+// The four shapes a config with no mode takes. Since UI-289 a release is one of them, and the
+// floor is 'prod' (which names no sign-in address), never the dev box's 'staging'.
+check('A2 RR_CONFIG absent      -> not demo', modeWith('ABSENT'), 'prod');
+check('A2 RR_CONFIG empty {}    -> not demo', modeWith({}), 'prod');
+check('A2 mode null             -> not demo', modeWith({ mode: null }), 'prod');
+check('A2 mode blank string     -> not demo', modeWith({ mode: '' }), 'prod');
 // ⭐ The one that makes "IS_DEMO is provably false" a true statement rather
 // than an observation about today's config. Removing the fallbacks stops a
 // page DRIFTING into demo; only this stops a deploy CHOOSING it, and a
