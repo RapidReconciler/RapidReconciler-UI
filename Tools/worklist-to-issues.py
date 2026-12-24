@@ -169,7 +169,10 @@ def waiting_on(section):
 # merged and waits only on an event for its live check. It gets status:verifying instead, and the line reaches the body
 # in this fixed form, which VALC reads back (DevelopmentPlanService.VERIFY_AFTER). Its first word is the event:
 #   2026-12-06        a date
-#   release:<line>    after that line's next release is cut (a line VALC's release bands name: ui, ssis, valc, ...)
+#   release:<line>    after that line's next release is cut (a line VALC's release bands name: ui, ssis, valc, ...).
+#                     VALC reads three more words after it, each optional, in this order (VLC-463,
+#                     DevelopmentPlanService.RELEASE_CLAUSE): "after 8.0.34" (a release newer than that one), "on QA"
+#                     (that release running on QA), "with a bundle under test" (and its test not recorded)
 #   rollout           after the next Fleet Upgrades rollout to this VALC's databases
 #   rollout:<line>    after that line's next cut, then the Fleet Upgrades rollout that carries it
 #   test              after the bundle's test on Scratch
