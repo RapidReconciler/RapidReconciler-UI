@@ -99,8 +99,8 @@ async function load(script, opt) {
     performance: { now: () => Date.now() },
     location: opt.help
       // VLC-220: GSI's public help site, where github.io sends the check (followed 2026-10-28).
-      ? { protocol: 'https:', host: 'docs-dev.rapidreconciler.getgsi.com', hostname: 'docs-dev.rapidreconciler.getgsi.com', search: opt.search || '',
-          href: 'https://docs-dev.rapidreconciler.getgsi.com/HelpDesk/connection-check.html' + (opt.search || '') }
+      ? { protocol: 'https:', host: 'docs.rapidreconciler.getgsi.com', hostname: 'docs.rapidreconciler.getgsi.com', search: opt.search || '',
+          href: 'https://docs.rapidreconciler.getgsi.com/HelpDesk/connection-check.html' + (opt.search || '') }
       : { protocol: 'http:', host: 'localhost:8765', hostname: 'localhost', search: opt.search || '', href: 'http://localhost:8765/HelpDesk/connection-check.html' + (opt.search || '') },
     localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
     navigator: {},
@@ -212,7 +212,7 @@ async function suite(script, label) {
   check('U7 CONTROL: a server not reached keeps "localhost" (nothing better is known)', L(n, 'Application Server'), ['localhost']);
 
   // VLC-220 (owner ruling 2026-10-28). A customer PC that never signed in, on GSI's help site.
-  const NEVER = 'This browser has never signed in to RapidReconciler at docs-dev.rapidreconciler.getgsi.com, so this check '
+  const NEVER = 'This browser has never signed in to RapidReconciler at docs.rapidreconciler.getgsi.com, so this check '
     + 'does not know your server’s address. Ask GSI support for the Connection Check link for your server.';
   const nv = await load(script, { help: true });
   check('F1 never signed in, on the help site: the line under leg 2 says so and asks for the Connection Check link',

@@ -1,9 +1,9 @@
 # RapidReconciler-UI — Project Guide for Claude
 
 A static HTML knowledge base for GSI RapidReconciler, published at
-`https://docs-dev.rapidreconciler.getgsi.com/`. GitHub Pages serves it today; it moves
-to an Azure App Service that publishes a list of folders, not the repository (UI-271,
-see Deployment).
+`https://docs.rapidreconciler.getgsi.com/` by an Azure App Service that serves a list of
+folders, not the repository. GitHub Pages still serves the old name, `docs-dev`, until the
+cutover (UI-271, see Deployment).
 
 Three top-level landing pages at the repo root:
 
@@ -601,18 +601,18 @@ versed analyst, not a layperson. Keep that voice:
 
 ## Deployment
 
-- **Site URL**: `https://docs-dev.rapidreconciler.getgsi.com/` (the repo's `CNAME`).
-  The old `https://rapidreconciler.github.io/RapidReconciler-UI/` answers 301 to it
-  only while Pages is on, so **never write the `github.io` address**: link
-  relatively inside the site, and use the `docs-dev` name from outside it
-  (VALC, the Agent, `v8-release.properties`, emails).
-- **Moving off GitHub Pages (UI-271, GSI ruling 18 November 2026).** Pages
-  publishes the whole repository today, `CLAUDE.md`, `docs/` and `Tools/`
-  included. The site moves to an Azure App Service (Windows/IIS) under the same
-  name, and serves only the publish list in
-  `.github/scripts/build_docs_site.py`. `deploy-docs-site.yml` checks that list
-  on every PR and deploys it on every merge to `main` once the App Service's
-  repository variables are set; Pages is switched off after the cutover.
+- **Site URL**: `https://docs.rapidreconciler.getgsi.com/`. Link relatively inside the
+  site, and use that name from outside it (VALC, the Agent, `v8-release.properties`,
+  emails). **Never write the `github.io` address, or `docs-dev`**: GitHub Pages answers
+  both until it is switched off. `CNAME` keeps `docs-dev` until then, because Pages needs it.
+- **How it deploys (UI-271).** The App Service (`RapidRec-App-Docs`, Windows/IIS) is
+  private, so GitHub's runners cannot reach it. The dev box deploys `main` within about 5
+  minutes of a merge: `Tools/docs_site_deploy.py`, run by `ship.py sync`, signed in as
+  that VM's managed identity. It serves only the publish list in
+  `.github/scripts/build_docs_site.py`, which `deploy-docs-site.yml` checks on every PR.
+  `python Tools/ship.py docs` says what is live, `--now` deploys at once, and a failure
+  is a `!! DOCS SITE` line at session start. Until Pages is switched off it still
+  publishes the whole repository, `CLAUDE.md`, `docs/` and `Tools/` included.
   - **A new page in a listed folder publishes by itself.** A new folder, or a
     new file under `Tools/` that a page loads, must be added to the list. The
     build refuses when a published page loads or links a repo file that is not
@@ -713,8 +713,7 @@ versed analyst, not a layperson. Keep that voice:
   are why `ship.py` reads check runs the way it does (2026-12-17).**
   `main`'s ruleset (22760277) requires every check that reports on an
   ordinary PR: `callsites`, `namespace`, `parsecheck`, `botmerge`,
-  `build`, `selftests`, `renderer`, `packager`, `deploy` (skipped on a
-  PR, which counts as passing). A new PR-triggered workflow must be
+  `build`, `selftests`, `renderer`, `packager`. A new PR-triggered workflow must be
   added to the ruleset, or auto-merge will not wait for it; `ship.py`
   catches a registered non-required check and waits in the foreground
   instead, but only for that PR. If you merge by hand for any reason,
