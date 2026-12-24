@@ -56,7 +56,8 @@ RETRY_MINUTES = 30      # the same commit is not retried sooner after a failure
 # The sync task is killed at 4 minutes, so every wait here is bounded well inside that.
 BUILD_TIMEOUT = 60
 UPLOAD_TIMEOUT = 60
-KUDU_WAIT = 45
+KUDU_WAIT = 60
+POLL_TIMEOUT = 15
 LIVE_WAIT = 30
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -225,7 +226,10 @@ class Deployer:
             raise DeployError("Kudu's status URL is on another host, so the sign-in was not sent to it")
         end = time.monotonic() + KUDU_WAIT
         while True:
-            code, _, body = http_call(status, auth)
+            try:
+                code, _, body = http_call(status, auth, timeout=POLL_TIMEOUT)
+            except DeployError:
+                code = 202      # busy unpacking, Kudu held this for over 15 s on the first real deploy, which had worked
             if code == 200:
                 return
             if code != 202:
@@ -356,7 +360,7 @@ def self_test():
     class Fake:
         def reset(self):
             self.files, self.kudu, self.uploads, self.polls = {}, 200, 0, 0
-            self.location, self.ignore_upload, self.auth_seen = None, False, []
+            self.location, self.ignore_upload, self.auth_seen, self.slow = None, False, [], 0
     fake = Fake()
     fake.reset()
 
@@ -369,8 +373,11 @@ def self_test():
             for k, v in headers.items():
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass          # the client stopped waiting (the slow arm)
 
         def do_GET(self):
             path = self.path.split("?")[0]
@@ -381,6 +388,9 @@ def self_test():
                 if path == "/api/deployments":
                     return self.answer(fake.kudu, b"[]")
                 fake.polls += 1
+                if fake.slow:
+                    fake.slow -= 1
+                    time.sleep(0.6)
                 return self.answer(202 if fake.polls < 3 else 200)
             name = path.lstrip("/") or "rapidreconciler-help.html"
             self.answer(200, fake.files[name]) if name in fake.files else self.answer(404)
@@ -397,8 +407,8 @@ def self_test():
     base = "http://127.0.0.1:%d" % server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
     tmp = Path(tempfile.mkdtemp(prefix="docs-deploy-test-"))
-    global LIVE_WAIT
-    saved_wait, LIVE_WAIT = LIVE_WAIT, 0.2
+    global LIVE_WAIT, POLL_TIMEOUT
+    saved, LIVE_WAIT, POLL_TIMEOUT = (LIVE_WAIT, POLL_TIMEOUT), 0.2, 0.3
     try:
         repo = tmp / "repo"
 
@@ -456,6 +466,12 @@ def self_test():
         dep.step()
         check("a page taken out is not in the next zip", "new.html" not in fake.files and "other.html" in fake.files)
 
+        fake.polls, fake.slow = 0, 2
+        fourth = commit("site/slow.html", "slow")
+        line = dep.step()
+        check("a status request Kudu holds open is not a failed deploy",
+              line.endswith("deployed " + fourth[:7]) and fake.slow == 0, (line, fake.slow))
+
         commit("REFUSE", "x")
         line = dep.step()
         check("a refused build is reported, and the old site stays",
@@ -502,7 +518,7 @@ def self_test():
         check("an unreachable site is an error line, not an exception", "no answer from" in line, line)
         check("no state, no status line", status_line({}) is None)
     finally:
-        LIVE_WAIT = saved_wait
+        LIVE_WAIT, POLL_TIMEOUT = saved
         server.shutdown()
         server.server_close()
         subprocess.run(["git", "-C", str(tmp / "repo"), "worktree", "remove", "--force", str(tmp / "_ship" / "docs-site-src")],

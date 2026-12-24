@@ -102,6 +102,8 @@ class RealRepository(Patched):
         errs = [e for e in tree.iter('error') if e.get('statusCode') == '404']
         self.assertEqual(len(errs), 1)
         self.assertTrue(os.path.isfile(os.path.join(self.out, errs[0].get('path').lstrip('/'))))
+        # ExecuteURL served the page with a 200 on the live site (2026-12-24); File keeps the 404.
+        self.assertEqual(errs[0].get('responseMode'), 'File')
 
     def test_a_loaded_file_left_off_the_list_refuses_and_is_named(self):
         b.TOOLS_FILES[:] = [t for t in b.TOOLS_FILES if t != 'Tools/doc-chrome.js']
