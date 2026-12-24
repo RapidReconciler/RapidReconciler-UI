@@ -55,8 +55,8 @@ So the waiting moves off the session:
   queue  (VLC-445, 2026-12-20) Valc only. `ship` pushes the branch, opens NO pull request (Valc's `build and test`
          runs on pull_request only, so nothing builds) and records it in _ship/valc-queue.json. VALC's Release
          (ShipBatchService) merges every queued branch into one claude/batch-* PR, merges it once its checks pass,
-         then cuts as before; its band recommends Release and Deploy at 5 queued rows (VLC-448). `sync` drops an entry
-         once a merged batch PR's body names its branch and sha, and deletes that branch on origin and locally.
+         then cuts as before; its Valc Release page recommends Release and Deploy at 5 queued rows (VLC-448). `sync`
+         drops an entry once a merged batch PR's body names its branch and sha, and deletes that branch on origin and locally.
          HK-57's refusal runs first, as for every repo. On top of it, a queued row's Verify after line must name the
          release:valc event, or the row holds the very Release that would ship it (VLC-362); `ship` says so.
          HK-59 (2026-12-21): before it pushes, `ship` builds the tree the Release will build (origin/main, every
@@ -241,7 +241,7 @@ QUEUE_LOCK = STATE_DIR / "valc-queue.lock"
 BATCH_PREFIX = "claude/batch-"
 # One line per branch a batch PR carries, written by VALC in the PR body (ShipBatchService.MARK). Keep in step.
 BATCH_MARK = re.compile(r"(?m)^ship-queue: (\S+) ([0-9a-f]{40})[ \t]*$")
-# VALC's band recommends Release and Deploy at this many queued rows, and at nothing else (VLC-448, owner 2026-12-21:
+# VALC's Valc Release page recommends Release and Deploy at this many queued rows, and at nothing else (VLC-448, owner 2026-12-21:
 # "I do not want to release until we get to 5 rows", then "5 rows only"; VLC-445's 2-day trigger is gone).
 # VALC: ShipQueueService.RECOMMEND_ROWS. Keep the two in step.
 RECOMMEND_ROWS = 5
@@ -482,6 +482,29 @@ def overage_accepted(now):
     return now.strftime("%Y-%m") in months
 
 
+def budget_figures(cache, now, local_midnight=None):
+    """The month's Actions figures, whole minutes, or None when there is no tally for now's month.
+
+    The one calculation behind budget_summary's lines and VALC's Valc Release page (VLC-477, owner 2026-12-24: "The
+    action minute counter should be there"). refresh_minutes writes them into the tally file as `figures`; VALC reads
+    that and calculates nothing, so the page and `ship.py minutes` cannot disagree."""
+    if not cache or not cache.get("runs") or cache.get("month") != now.strftime("%Y-%m"):
+        return None
+    midnight = local_midnight or eastern_midnight(now)
+    runs = list(cache["runs"].values())
+    billed = [r for r in runs if r.get("billed") is not None]
+    used = sum(r["billed"] for r in billed)
+    left = INCLUDED_MINUTES - used
+    whole = lambda n: int(round(n))
+    return {
+        "month": cache["month"], "used": whole(used), "included": INCLUDED_MINUTES, "left": whole(left),
+        "today": whole(sum(r["billed"] for r in billed if parse_iso(r["created"]) >= midnight)),
+        "day_starts": midnight.astimezone(timezone.utc).isoformat(), "day_cap": DAILY_CAP,
+        "release_floor": RELEASE_FLOOR, "to_go": whole(max(0.0, left - RELEASE_FLOOR)),
+        "untallied": len(runs) - len(billed), "stale_minutes": MINUTES_STALE_MINUTES,
+    }
+
+
 def budget_summary(cache, now, local_midnight=None, accepted=None):
     """-> (lines, alarm). The Actions budget line(s) from the minutes cache.
 
@@ -514,7 +537,7 @@ def budget_summary(cache, now, local_midnight=None, accepted=None):
     each = sum(valc) / len(valc) if valc else 0.0
     midnight = local_midnight or eastern_midnight(now)
     today = sum(1 for r in runs if is_valc_pr(r) and parse_iso(r["created"]) >= midnight)
-    spent_today = sum(r["billed"] for r in billed if parse_iso(r["created"]) >= midnight)
+    fig = budget_figures(cache, now, midnight)
 
     month = now.strftime("%b")
     if accepted:
@@ -551,7 +574,7 @@ def budget_summary(cache, now, local_midnight=None, accepted=None):
                      % (today, fmt_n(each), fmt_n(math.floor(allow))))
     lines.append("Actions minutes: today (US Eastern) %s billed of the %d/day cap; VALC releases and deploys may "
                  "run until %d are left (%s to go)."
-                 % (fmt_n(spent_today), DAILY_CAP, RELEASE_FLOOR, fmt_n(max(0.0, left - RELEASE_FLOOR))))
+                 % (fmt_n(fig["today"]), fig["day_cap"], fig["release_floor"], fmt_n(fig["to_go"])))
     return lines + _minutes_notes(cache, now, untallied), alarm
 
 
@@ -993,7 +1016,7 @@ def queue_rows(entries):
 
 
 def queue_recommends(entries, now):
-    """-> the recommendation sentence, or None. Same rule as VALC's band (ShipQueueService.recommend). VLC-458: per
+    """-> the recommendation sentence, or None. Same rule as VALC's page (ShipQueueService.recommend). VLC-458: per
     batch, and only Batch 1 ships, so only its rows count."""
     if not entries:
         return None
@@ -1194,8 +1217,8 @@ def queue_summary(entries, now):
     return ("Ship queue: %d row(s) queued for VALC's Releases (%s), %d branch(es), oldest %s. %s %s"
             % (n, ", ".join(rows) or "no row IDs", len(entries), "%dh" % hours if hours < 48 else "%dd" % (hours // 24),
                staged + ".",
-               ("VALC's band recommends Release and Deploy: %s." % rec) if rec
-               else "Each Release ships Batch 1 as one PR; the band recommends it once Batch 1 holds %d rows."
+               ("VALC's Valc Release page recommends Release and Deploy: %s." % rec) if rec
+               else "Each Release ships Batch 1 as one PR; the Valc Release page recommends it once Batch 1 holds %d rows."
                % RECOMMEND_ROWS))
 
 
@@ -1602,12 +1625,12 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     return True, lines
 
 
-# --------------------------------------------------------------------------- VLC-460: the VALC band's Preview
+# --------------------------------------------------------------------------- VLC-460: the Valc Release page's Preview
 
 # VLC-460 (owner 2026-12-21: "Since the dev page is local, why do I need torelease anything to see the changes? Can't
 # we just update locally first, let me approve it for relase?"). The dev VALC is rebuilt from the main clone, which a
 # queued branch reaches only when a Release merges it. So this keeps Batch 1 merged onto origin/main, exactly as
-# VALC's Release merges it, in a worktree of its own, and records what it holds in PREVIEW_FILE. The band's Preview
+# VALC's Release merges it, in a worktree of its own, and records what it holds in PREVIEW_FILE. The page's Preview
 # rebuilds the dev VALC from that tree (rebuild-restart-valc.ps1 -Source): no PR, no Actions minutes. Git runs here,
 # as the owner; the SYSTEM rebuild only compiles. VALC: ValcPreviewService reads the file; keep the keys in step.
 PREVIEW_DIR = STATE_DIR / "valc-preview"
@@ -1752,7 +1775,7 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha, checks):
             "<what to check>` on each row's section, run the worklist sync, and ship.py again. Nothing was pushed or "
             "queued." % branch)
         return 1
-    # The band's line per row reads these (VLC-458); a stacked branch's own commits only, so a row is listed once.
+    # The Valc Release page's line per row reads these (VLC-458); a stacked branch's own commits only, so a row is listed once.
     own = git_must(path, *(["log", "--reverse", "--format=%s", "origin/main..HEAD"] + ["^" + e["sha"] for e in stacked]))
     own_subjects = [s for s in own.splitlines() if s.strip()][:40]
     if getattr(args, "no_batch_test", False):
@@ -2040,7 +2063,7 @@ def sync(only=None, dry_run=False, quiet=False):
                 write_row_prs()
             except Exception as e:
                 log.append("  row-prs: ERROR %s" % e)
-            # VLC-460: Batch 1's tree for the VALC band's Preview, after the fetch above. Never raises.
+            # VLC-460: Batch 1's tree for the Valc Release page's Preview, after the fetch above. Never raises.
             log.append("  " + prepare_preview())
             # UI-271: the documentation site, deployed from here because its App Service is private. Never raises.
             log.append("  " + docs_deployer().step())
@@ -2131,6 +2154,10 @@ def refresh_minutes(force=False, time_box=MINUTES_TIME_BOX):
         cache = {"month": now.strftime("%Y-%m"), "runs": {}}
     try:
         if not force and (now - parse_iso(cache["listed_at"])).total_seconds() < MINUTES_REFRESH_MINUTES * 60:
+            # VLC-477: the runs are fresh, but the US Eastern day may have turned since, or this tally may be from a
+            # ship.py that wrote no figures.
+            if cache.get("figures") != budget_figures(cache, now):
+                write_minutes(cache, now)
             return cache
     except Exception:
         pass
@@ -2161,11 +2188,17 @@ def refresh_minutes(force=False, time_box=MINUTES_TIME_BOX):
         cache["runs"][key]["billed"] = billed
     cache["listed_at"] = now.isoformat()
     cache["errors"] = errors
+    write_minutes(cache, now)
+    return cache
+
+
+def write_minutes(cache, now):
+    """The tally file, with the figures VALC's Valc Release page draws (budget_figures)."""
+    cache["figures"] = budget_figures(cache, now)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = MINUTES_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cache, indent=0), encoding="utf-8")
     os.replace(str(tmp), str(MINUTES_FILE))
-    return cache
 
 
 def cmd_status(_args):
@@ -2670,7 +2703,7 @@ def self_test():
         check("batch test: the throwaway worktree is removed",
               ((bt / "batch").exists(), len(g("worktree", "list").splitlines())), (False, 1))
 
-        # --- VLC-460: Batch 1's tree for the VALC band's Preview, on the same repo
+        # --- VLC-460: Batch 1's tree for the Valc Release page's Preview, on the same repo
         global PREVIEW_DIR, PREVIEW_FILE, VALC_REBUILD_STATUS   # QUEUE_FILE and QUEUE_LOCK are declared above
         real_pv = (PREVIEW_DIR, PREVIEW_FILE, QUEUE_FILE, QUEUE_LOCK, VALC_REBUILD_STATUS)
         PREVIEW_DIR, PREVIEW_FILE = bt / "valc-preview", bt / "valc-preview.json"
@@ -2775,6 +2808,36 @@ def self_test():
                             "created": "2026-12-18T04:00:00Z", "billed": 3}       # 23:00 EST on the 17th
     check("spend today: counts the Eastern day only (5, not 8)",
           "today (US Eastern) 5 billed" in budget_summary(spent, t, accepted=False)[0][2], True)
+    # VLC-477: the figures VALC's Valc Release page draws are the ones the lines print.
+    fig = budget_figures(spent, t)
+    said = " ".join(budget_summary(spent, t, accepted=False)[0])
+    check("figures: 1,028 used, 5 today, 1,722 to go",
+          (fig["used"], fig["today"], fig["left"], fig["to_go"]), (1028, 5, 1972, 1722))
+    check("figures: the lines print the same ones",
+          ("%s of %s used" % (fmt_n(fig["used"]), fmt_n(fig["included"])) in said,
+           "%s billed of the %d/day cap" % (fmt_n(fig["today"]), fig["day_cap"]) in said,
+           "%d are left (%s to go)" % (fig["release_floor"], fmt_n(fig["to_go"])) in said), (True, True, True))
+    check("figures: nothing to go below the floor is 0, never negative",
+          budget_figures(cache_of(150, 20), t)["to_go"], 0)
+    check("figures: none without a tally, or from last month's",
+          (budget_figures(None, t), budget_figures(dict(spent, month="2026-11"), t)), (None, None))
+    real = {k: globals()[k] for k in ("MINUTES_FILE", "STATE_DIR", "now_utc")}
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            tally = Path(td) / "actions-minutes.json"
+            globals().update(STATE_DIR=Path(td), MINUTES_FILE=tally, now_utc=lambda: t)
+            tally.write_text(json.dumps(spent), encoding="utf-8")     # as a ship.py before VLC-477 wrote it
+            refresh_minutes()                                                # listed 5 minutes ago: no GitHub read
+            check("figures: written beside the tally, with nothing listed again",
+                  load_minutes().get("figures"), fig)
+            nxt = parse_iso("2026-12-19T05:01:00Z")                          # 00:01 EST on the 19th
+            held = dict(load_minutes(), listed_at="2026-12-19T04:58:00Z")
+            tally.write_text(json.dumps(held), encoding="utf-8")
+            globals()["now_utc"] = lambda: nxt
+            refresh_minutes()
+            check("figures: today starts again when the Eastern day turns", load_minutes()["figures"]["today"], 0)
+        finally:
+            globals().update(real)
     # US Eastern midnight, from the DST rule. 2026: DST 8 March to 1 November.
     em = lambda s: eastern_midnight(parse_iso(s)).strftime("%Y-%m-%dT%H:%MZ")
     check("eastern: 22:00 EST is still the 19th", em("2026-12-20T03:00:00Z"), "2026-12-19T05:00Z")
