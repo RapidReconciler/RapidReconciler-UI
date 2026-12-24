@@ -87,7 +87,9 @@ So the waiting moves off the session:
              archived. Worktrees belong to sessions; sync never removes one;
            * write _ship/row-prs.json, the merged and open PRs naming each
              worklist row, which the worklist hook reads to name a row whose PR
-             merged and that still says nothing (HK-57).
+             merged and that still says nothing (HK-57);
+           * deploy the documentation site when main changed a published file
+             (UI-271, docs_site_deploy.py). `ship.py docs` says what is live.
 
          Why a task and not the VALC rebuild script: the rebuild runs as SYSTEM,
          which has no GitHub credential to fetch with, and git run as SYSTEM in
@@ -1919,6 +1921,8 @@ def sync(only=None, dry_run=False, quiet=False):
                 log.append("  row-prs: ERROR %s" % e)
             # VLC-460: Batch 1's tree for the VALC band's Preview, after the fetch above. Never raises.
             log.append("  " + prepare_preview())
+            # UI-271: the documentation site, deployed from here because its App Service is private. Never raises.
+            log.append("  " + docs_deployer().step())
         if not dry_run:
             append_log(log)
             # A one-repo run (after a ship) merges into the last full state rather than replacing it.
@@ -1931,6 +1935,27 @@ def sync(only=None, dry_run=False, quiet=False):
         return 1 if bad else 0
     finally:
         release_lock()
+
+
+def docs_deployer():
+    import docs_site_deploy
+    return docs_site_deploy.Deployer(WORKSPACE / "RapidReconciler-AI", STATE_DIR)
+
+
+def cmd_docs(args):
+    """The documentation site: what is live, or (--now) deploy it this minute."""
+    import docs_site_deploy
+    d = docs_deployer()
+    if args.now:
+        if not acquire_lock():
+            say("A sync is running (%s); it deploys the documentation site itself. Try again in a minute." % LOCK_FILE)
+            return 1
+        try:
+            say(d.step(force=True))
+        finally:
+            release_lock()
+    say(docs_site_deploy.status_line(d.load()) or "Docs site: no pass has run yet.")
+    return 1 if d.load().get("error") else 0
 
 
 def load_state():
@@ -2032,6 +2057,13 @@ def cmd_status(_args):
             lines.append(queue_summary(queued, now))
     except Exception as e:   # a SessionStart hook must not fail
         lines.append("!! SHIP QUEUE %s is unreadable: %s" % (QUEUE_FILE, e))
+    try:
+        import docs_site_deploy
+        docs = docs_site_deploy.status_line(docs_deployer().load())
+        if docs:
+            lines.append(docs)
+    except Exception as e:
+        lines.append("!! DOCS SITE status is unreadable: %s" % e)
     say("\n".join(lines))
     return 0   # a SessionStart hook must not fail; the !! line is the signal
 
@@ -2713,6 +2745,8 @@ def main(argv):
     m = sub.add_parser("minutes")
     m.add_argument("--refresh", action="store_true")
     sub.add_parser("install-task")
+    d = sub.add_parser("docs")
+    d.add_argument("--now", action="store_true", help="deploy the documentation site now, even after a recent failure")
     a = ap.parse_args(argv)
     if a.cmd == "sync":
         return sync(only=a.repo, dry_run=a.dry_run, quiet=a.quiet)
@@ -2724,6 +2758,8 @@ def main(argv):
         return cmd_install_task(a)
     if a.cmd == "queue":
         return cmd_queue(a)
+    if a.cmd == "docs":
+        return cmd_docs(a)
     return cmd_ship(a)
 
 
