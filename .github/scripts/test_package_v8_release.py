@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from xml.etree import ElementTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import package_v8_release as pkg  # noqa: E402
@@ -72,6 +73,8 @@ EXPECTED_FILES = sorted([
     'RRV8/fonts/fonts.css', 'RRV8/fonts/sans.woff2', 'RRV8/vendor/lib.min.js', 'RRV8/bg.svg',
     'RRV8/data/cards.json', 'RRV8/data/extra.json', 'Tools/search.js', 'Data/index.json', 'Images/logo.png',
 ])
+
+SHIPPED_FILES = sorted(EXPECTED_FILES + ['index.html', 'web.config'])    # what the packager adds (UI-289)
 
 
 def write_tree(root, files):
@@ -341,10 +344,10 @@ class ArtifactTest(FixtureCase):
         self.assertEqual(m['version'], '8.0.0')
         self.assertEqual(m['minServicesVersion'], '8.0.47')
         self.assertEqual(m['commit'], 'abc123')
-        self.assertEqual([e['path'] for e in m['files']], EXPECTED_FILES)
+        self.assertEqual([e['path'] for e in m['files']], SHIPPED_FILES)
         with zipfile.ZipFile(r['zip']) as z:
             names = sorted(z.namelist())
-            self.assertEqual(names, sorted(EXPECTED_FILES + ['v8-release-manifest.json']))
+            self.assertEqual(names, sorted(SHIPPED_FILES + ['v8-release-manifest.json']))
             for e in m['files']:
                 self.assertEqual(hashlib.sha256(z.read(e['path'])).hexdigest().upper(), e['sha256'])
             self.assertEqual(json.loads(z.read('v8-release-manifest.json')), m)
@@ -357,6 +360,54 @@ class ArtifactTest(FixtureCase):
         a = pkg.package(self.root, '8.0.0', os.path.join(self.root, '_a'))['zipSha256']
         b = pkg.package(self.root, '8.0.0', os.path.join(self.root, '_b'))['zipSha256']
         self.assertEqual(a, b)
+
+
+class DevValuesTest(FixtureCase):
+    """UI-289: a released V8 signed in to http://localhost:8080, whatever host served it."""
+
+    DEV = ("window.C = {\n  // RR-DEV-ONLY:BEGIN -- why\n  authBase: 'http://localhost:8080',\n"
+           "  // RR-DEV-ONLY:END\n  poll: 1\n};\n")
+
+    def config(self, text):
+        write_tree(self.root, {'RRV8/config.js': text})
+
+    def zipped(self, r, name):
+        with zipfile.ZipFile(r['zip']) as z:
+            return z.read(name).decode('utf-8')
+
+    def refusal(self):
+        with self.assertRaises(pkg.Refusal) as cm:
+            pkg.package(self.root, '8.0.0', self.out)
+        self.assertFalse(os.path.exists(self.out))
+        return str(cm.exception)
+
+    def test_a_dev_only_block_is_dropped_and_the_rest_kept(self):
+        self.config(self.DEV)
+        r = pkg.package(self.root, '8.0.0', self.out)
+        self.assertEqual(self.zipped(r, 'RRV8/config.js'), 'window.C = {\n  poll: 1\n};\n')
+        self.assertIn('RRV8/config.js', r['rewritten'])
+
+    def test_a_loopback_address_outside_a_block_is_refused_by_file_and_line(self):
+        self.config(self.DEV + "var a = 'http://127.0.0.1:8080';\n")
+        self.assertIn('RRV8/config.js:4 http://127.0.0.1', self.refusal())
+
+    def test_a_loopback_address_in_a_page_is_refused(self):
+        write_tree(self.root, {'RRV8/admin.html': '<html><script>var a = "http://localhost:8080";</script></html>'})
+        self.assertIn('RRV8/admin.html:1 http://localhost', self.refusal())
+
+    def test_a_marker_without_its_partner_is_refused(self):
+        self.config(self.DEV.replace('  // RR-DEV-ONLY:END\n', ''))
+        self.assertIn('never ends', self.refusal())
+        self.config(self.DEV.replace('  // RR-DEV-ONLY:BEGIN -- why\n', ''))
+        self.assertIn('never began', self.refusal())
+
+    def test_the_bare_address_opens_the_sign_in_page(self):
+        r = pkg.package(self.root, '8.0.0', self.out)
+        self.assertIn("location.replace('login.html' + location.search + location.hash)",
+                      self.zipped(r, 'index.html'))
+        cfg = ElementTree.fromstring(self.zipped(r, 'web.config').encode('utf-8'))
+        self.assertEqual([a.get('value') for a in cfg.iter('add')], ['index.html'])
+        self.assertIn('.json', [m.get('fileExtension') for m in cfg.iter('mimeMap')])
 
 
 class ThisRepositoryTest(unittest.TestCase):

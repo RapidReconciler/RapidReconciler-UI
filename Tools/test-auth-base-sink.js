@@ -162,15 +162,12 @@ console.log('\nASSERTION 1 -- the resolver, executed');
     'missing() returned ' + JSON.stringify(ctx.RRENV.missing()));
 }
 
-// 1d. QA -- the environment that has no hostnames at all (VLC-39 gap 3).
+// 1d. QA -- VALC 2.0's QA is published (UI-289).
 {
   const ctx = loadConfigBlock(c => { c.RR_CONFIG.mode = 'qa'; c.RR_CONFIG.authBase = null; });
-  check(ctx.RRENV.get('authBase') === null,
-    'qa resolves to null (no hostname was invented)',
+  check(ctx.RRENV.get('authBase') === 'https://rrvalc-qav8.getgsi.com',
+    'qa resolves to the QA VALC from RR_ENVIRONMENTS',
     'got ' + JSON.stringify(ctx.RRENV.get('authBase')));
-  check(ctx.RRENV.missing().indexOf('authBase') !== -1,
-    'qa is reported by missing()',
-    'missing() returned ' + JSON.stringify(ctx.RRENV.missing()));
 }
 
 console.log('\nASSERTION 2 -- no host-shaped last resort survives');

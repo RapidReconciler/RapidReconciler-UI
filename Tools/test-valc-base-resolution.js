@@ -180,7 +180,7 @@ function loadConfig(src, opts) {
  * ------------------------------------------------------------------------- */
 const V1 = 'V1 the shipped dev config still resolves to the dev VALC';
 const V2 = 'V2 prod with valcBase unset resolves to NOTHING (not localhost, not the page origin)';
-const V3 = 'V3 qa with valcBase null resolves to NOTHING';
+const V3 = 'V3 an environment whose table entry is null resolves to NOTHING';
 const V4 = 'V4 a value supplied ONLY by RR_ENVIRONMENTS[mode] is found';
 const V5 = 'V5 valcFetch joins base + path and calls fetch exactly once';
 const V6 = 'V6 valcFetch with no base REJECTS and never calls fetch';
@@ -225,12 +225,12 @@ function runAssertions(srcs, report) {
           : ''));
   }
 
-  // V3 -- same for qa, which carries an explicit null because no QA VALC is
-  // published (see the qa entry's own probe log in config.js).
+  // V3 -- same for a table entry that is an explicit null, as qa's was until its
+  // VALC was published (UI-289).
   {
     const ctx = loadConfig(cfg, {
       location: { protocol: 'https:', host: 'rr-qa.acme.example.com' },
-      mutate: c => { c.RR_CONFIG.mode = 'qa'; c.RR_CONFIG.valcBase = null; }
+      mutate: c => { c.RR_CONFIG.mode = 'qa'; c.RR_CONFIG.valcBase = null; c.RR_ENVIRONMENTS.qa.valcBase = null; }
     });
     const got = ctx.RRDB.valcBase();
     check(V3, got === '', 'expected "", got ' + JSON.stringify(got));

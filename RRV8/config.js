@@ -4,21 +4,23 @@
  * The COMMITTED version of this file is the DEV config: mode = 'staging'
  * so the dev workflow exercises the live RR data-services agent. This is
  * the V8 agent-first tenet (see feedback_v8_agent_first.md in memory):
- * the agent is the only data source, in every environment. Customer-facing
- * prod deploys overwrite this file at publish time with their own
- * `window.RR_CONFIG` block — the HTML stays byte-identical between
- * environments.
+ * the agent is the only data source, in every environment. A V8 UI
+ * release drops the dev values (UI-289): the packager removes everything
+ * between the RR-DEV-ONLY markers below, and the page then picks its
+ * environment from the host name it is served on (RR_HOST_MODES).
  *
  * ⚠ THERE IS NO SNAPSHOT PATH ANY MORE. `?mode=demo` is not read, and every
  * branch that would have served a static JSON snapshot was deleted on
  * 2026-09-12 (UI-187 increment 2). Don't reintroduce one.
  *
  * Precedence at boot:
- *   1. window.RR_CONFIG.mode below
- *   2. 'staging' (RRENV.mode()'s floor; 'demo' is coerced to it)
+ *   1. window.RR_CONFIG.mode below ('demo' is coerced to 'staging')
+ *   2. RR_HOST_MODES[the page's host name]
+ *   3. 'prod' (RRENV.mode()'s floor), which sets no sign-in address, so
+ *      login.html says sign-in isn't configured
  *
  * Field reference:
- *   mode          — 'staging' | 'prod'. ⚠ 'demo' IS NOT VALID and is
+ *   mode          — 'staging' | 'qa' | 'prod'. ⚠ 'demo' IS NOT VALID and is
  *                   coerced to 'staging' by RRENV.mode(); V8 is
  *                   production-only. Namespaces the rrv8.scope.v1.* storage
  *                   keys, so changing it on a live deploy resets saved
@@ -49,6 +51,7 @@
  * See docs/plans/v8-demo-prod-mode.md for the full design rationale.
  */
 window.RR_CONFIG = {
+  // RR-DEV-ONLY:BEGIN -- package_v8_release.py removes this block from a release
   mode:          'staging',
   // authBase: where V8's login modal POSTs credentials (rrLogin in
   // each page's IIFE → ${authBase}/resource/client/login). Point at
@@ -59,9 +62,10 @@ window.RR_CONFIG = {
   // and when THAT is null too, login.html reports the gap instead of
   // guessing a host.
   authBase:      'http://localhost:8080',
-  statusPollMs:  60000,
   testAgentBase: 'http://localhost:34537',
   valcBase:      'http://localhost:8080',
+  // RR-DEV-ONLY:END
+  statusPollMs:  60000,
   release:       'V8',
   buildStamp:    '2026-05-30',
   // statusAnchor — GSI's always-up public edge, used by the
@@ -321,14 +325,20 @@ window.RR_TEST_AGENT_PREFIXES = [
  * deploy can still hand-write config.js — but an unset value now resolves from
  * here by `mode` instead of inheriting dev's.
  *
- * Populate `qa` when a QA VALC is PUBLISHED -- not when the QA hostnames appear
- * in DNS (VLC-39 gap 3 / UI-171). Measured 2026-09-14: those are two different
- * events, and the first has happened without the second. See the note on the
- * `qa` entry itself for the probe and its control. Until then a QA deploy must
- * set the values explicitly in its own config.js; RRENV.missing() names what is
- * absent rather than letting a page silently call localhost.
+ * Set an environment's address here only once its VALC 2.0 answers there: a name
+ * in DNS, or one the gateway answers itself, is not a published VALC (VLC-39 gap 3).
+ * RRENV.missing() names what is absent rather than letting a page guess a host.
+ *
+ * UI-289: RR_HOST_MODES says which entry a host name uses. A release carries no
+ * mode of its own, so one zip serves every environment. Prodv8's line goes here
+ * with its `prod` addresses once its names exist (Build List item 35).
  */
+window.RR_HOST_MODES = {
+  'rapidreconciler-qav8.getgsi.com': 'qa'
+};
+
 window.RR_ENVIRONMENTS = {
+  // RR-DEV-ONLY:BEGIN
   // Keyed on the SAME vocabulary as RR_CONFIG.mode. This box
   // reports mode="staging", so a table keyed "dev" would have resolved nothing
   // and shipped as a silent no-op — caught by RUNNING the resolver, not by
@@ -339,82 +349,20 @@ window.RR_ENVIRONMENTS = {
     testAgentBase: 'http://localhost:34537',
     statusAnchor:  'https://rapidreconciler-prod.getgsi.com'
   },
+  // RR-DEV-ONLY:END
   qa: {
-    // UNKNOWN BY MEASUREMENT, NOT BY OMISSION. VLC-39 gap 3 / UI-171.
-    //
-    // ⚠ RE-MEASURED 2026-09-14 AND THE REASON CHANGED. This used to say the QA
-    // names do not resolve (true on 2026-08-31). THEY RESOLVE NOW: rrvalc-qa,
-    // rrvalcadmin-qa, rrjms-qa and rrsso-qa all return 20.81.98.127 -- the same
-    // address as every -prod name -- and answer TCP 443, with rrjms-qa answering
-    // 8002. So "inventing a hostname" is no longer the objection.
-    //
-    // THE HOLE IS REAL ANYWAY, AND THE PROBE THAT SHOWS IT NEEDED A CONTROL.
-    // That shared address is an Azure Application Gateway VIP doing host-based
-    // routing, so resolving proves the gateway answers, not that anything is
-    // published behind the name. Measured on the response, not on the IP:
-    //
-    //     rrvalcadmin-prod  ->  200, no gateway Server header   (a real app)
-    //     rrvalcadmin-qa    ->  404, Server: Microsoft-Azure-Application-Gateway/v2
-    //
-    // The gateway answering with its OWN 404 is what it does for a hostname it
-    // has no backend rule for. (The rrvalc-qa / rrvalc-prod pair does not
-    // discriminate -- both 404 -- so the admin pair is the one that carries the
-    // finding.) Filling these in today would point a reader at a host that
-    // resolves, connects, and then 404s: the "looks configured" trap this entry
-    // was written to avoid, in a new shape.
-    //
-    // ⚠ RE-PROBED 2026-09-15 ON A PATH READ OUT OF SOURCE, AND IT IS STRONGER.
-    // Status alone was a weak discriminator, because a 404 can come from a
-    // gateway with no rule OR from an app that simply has no handler for `/`.
-    // The path that separates them is the login mapping itself --
-    // `@PostMapping("/resource/client/login")`, AuthController.java:346 in
-    // RapidReconciler-Valc, documented as the legacy contract in
-    // GSIRRTech/v359-vs-new-agent.html:327. A GET on it asks "does this mapping
-    // exist here", and the two answers are different KINDS of answer:
-    //
-    //     GET rrvalcadmin-prod/resource/client/login
-    //         -> 405 Method Not Allowed, `Allow: POST`, Spring JSON body
-    //            (the handler is there and is POST-only -- an app replied)
-    //     GET rrvalcadmin-qa/resource/client/login
-    //         -> 404, Server: Microsoft-Azure-Application-Gateway/v2, EMPTY body
-    //            (no backend rule -- the gateway replied for itself)
-    //
-    // The control is capable of a different answer and gave one, twice over:
-    // the same prod host 404s (Spring JSON, no gateway header) on
-    // /api/v1/auth/ping, so the 405 is specific to a mapping that exists, not a
-    // blanket response. THE CONCLUSION IS UNCHANGED AND NOW MEASURED RATHER
-    // THAN INFERRED: no VALC is published behind the QA admin name.
-    //
-    // One correction to the parenthesis above, found the same way. rrvalc-qa
-    // and rrsso-qa are NOT gateway 404s -- they return a Spring whitelabel JSON
-    // 404 and an html 404 respectively, with no gateway Server header, so
-    // SOMETHING is routed behind those two names. It proves nothing about a QA
-    // VALC either way, because their prod counterparts answer byte-alike, which
-    // is precisely why those pairs cannot carry the finding. Only the admin
-    // pair discriminates.
-    //
-    // RE-PROBED 2026-09-29, after GSI announced the -qa names as the live QA
-    // central stack. rrvalcadmin-qa now answers / with 200 and the same legacy
-    // AngularJS console index as rrvalcadmin-prod, where on 2026-09-15 it gave
-    // the gateway's own 404. /valc/ returns 404 on both hosts, so this is still
-    // not a VALC 2.0, and these stay null. VALC 2.0's QA is planned on separate
-    // -qav8 names, which were still NXDOMAIN on 2026-09-29. The "rrjms-qa
-    // answering 8002" reading above does not identify QA's JMS port; the
-    // measured port map is kept in the private Valc repo, not here.
-    //
-    // Populate when a QA VALC is actually published, not when DNS appears --
-    // those turned out to be different events. See project_valc_qa_publish_readiness.
-    // Null keeps the gap loud: RRENV.missing() names it and login.html renders it.
-    authBase:      null,
-    valcBase:      null,
+    // UI-289. VALC 2.0's QA. Measured 2026-12-23: GET /api/v1/auth/ping answers 200 as
+    // VALC 8.0.34, and allows calls from https://rapidreconciler-qav8.getgsi.com.
+    // The older -qa names (rrvalc-qa, rrvalcadmin-qa) are V7's QA and serve no VALC 2.0.
+    authBase:      'https://rrvalc-qav8.getgsi.com',
+    valcBase:      'https://rrvalc-qav8.getgsi.com',
+    // Each database's address comes in the sign-in token.
     testAgentBase: null,
     statusAnchor:  'https://rapidreconciler-prod.getgsi.com'
   },
   prod: {
-    // NOT SET, AND THAT IS THE POINT. Every production install is a different
-    // customer with a different VALC host, so there is no single correct value
-    // to put here; the deploy's own config.js sets RR_CONFIG.authBase and that
-    // wins. Leaving this null means a deploy that FORGOT to set it gets a named
+    // NOT SET YET: Prodv8's names are not decided (UI-289; Build List item 35).
+    // Leaving this null means a front end whose address nobody set gets a named
     // "sign-in isn't configured" report on login.html, not a silent POST to
     // whatever host the committed file happened to carry. That silent POST is
     // exactly what VLC-39 gap 2 measured.
@@ -464,10 +412,8 @@ window.RR_ENVIRONMENTS = {
  * RRENV — resolve one config value for the running environment.
  *
  * Order: an explicit RR_CONFIG value wins; then RR_ENVIRONMENTS[mode]; then
- * null. Explicit-wins is deliberate — every existing deploy and this dev box
- * set RR_CONFIG directly, so adding the table must not change a single
- * resolved value today. Verified against the current dev config: every key
- * below is set in RR_CONFIG, so RRENV returns exactly what it returned before.
+ * null. The dev box sets RR_CONFIG directly, so its values win here; a release
+ * carries none (UI-289) and resolves from the table.
  */
 window.RRENV = {
   /* The ONE producer of "which environment is this". Every V8 page and
@@ -495,7 +441,8 @@ window.RRENV = {
    * mode:'demo' today -- measured, zero occurrences in any tracked file.
    */
   mode: function () {
-    var m = (window.RR_CONFIG && RR_CONFIG.mode) || 'staging';
+    var host = String((window.location && window.location.hostname) || '').toLowerCase();
+    var m = (window.RR_CONFIG && RR_CONFIG.mode) || (window.RR_HOST_MODES || {})[host] || 'prod';
     return m === 'demo' ? 'staging' : m;
   },
   get: function (key) {
@@ -624,7 +571,7 @@ window.RRDB = (function () {
   function agentBase() {
     var d = active();
     if (d && d.ip) return agentBaseOf(d);
-    /* UI-171, 2026-09-15. This line used to end `|| 'http://localhost:34537'`,
+    /* UI-171, 2026-09-15. This line used to end in a hardcoded loopback address,
      * and that literal is the same defect VLC-39 gap 2 removed from login.html,
      * one layer down: a host-shaped last resort that turns a MISSING setting
      * into a plausible-wrong call instead of a reported gap. It matters here
@@ -668,7 +615,7 @@ window.RRDB = (function () {
    * the same migration agentBase() went through above.
    *
    * THE DEFECT, MEASURED. Before this block there was NO resolver at all:
-   * `RR_CONFIG.valcBase || 'http://localhost:8080'` was hand-rolled at 24
+   * `RR_CONFIG.valcBase || <a loopback address>` was hand-rolled at 24
    * call sites across 17 files under RRV8/ (grep the repo history for the
    * literal). Two consequences, and the second is the one that ships:
    *
@@ -5847,10 +5794,11 @@ window.RRV8 = window.RRV8 || {};
   window.RRV8.analystReviewStore = { load: load, get: get, forCompany: forCompany, save: save, remove: remove, reopen: reopen, key: _key };
 })();
 
+// RR-DEV-ONLY:BEGIN
 /*
- * RRDEMO — staged, non-production sample data for the demo. Callers gate on
- * RR_CONFIG.mode !== 'prod', so production always renders live data; this only
- * surfaces in demo/staging. Timestamps are relative to page load so the feed
+ * RRDEMO — sample activity rows for the dev box. A release does not contain them
+ * (UI-289): its callers read RR_CONFIG.mode, which a release leaves unset, so the
+ * rows would have shown as real activity on QA and Prod. Timestamps are relative to page load so the feed
  * always reads "recent". No customer identifiers — generic counts/dates only.
  */
 window.RRDEMO = window.RRDEMO || {};
@@ -5877,3 +5825,4 @@ window.RRDEMO.activityLog = function () {
     { at: at(6 * D + 5 * H),       event: 'Report engine started',  detail: 'Initial service start',                                                by: 'System' }
   ];
 };
+// RR-DEV-ONLY:END
