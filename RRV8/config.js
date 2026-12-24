@@ -1804,7 +1804,7 @@ window.RRV8 = window.RRV8 || {};
     'Role | The single role assigned to the team member (for example Analyst ).',
     'Sign-in | How the person signs in: Password , or your identity provider (for example Entra ). See App sign-in .',
     'Last Login | When the team member most recently signed in.',
-    'Last Pass Change | When the team member last set or changed their password. A password you set for them doesn’t count, so the column shows — until they choose their own.',
+    'Last Pass Change | When the team member last set or changed their password. A password you set for them doesn’t count, so the column shows Must change at sign-in until they choose their own. A dash means they use single sign-on.',
     'Options | A lock icon ( Permissions : role and access), a pencil icon ( Edit team member ), and a trash icon ( Delete team member ).',
     'The RR Team page The contact fields sit under the title, above the grid. Each row shows a team member, their role and sign-in method, and the lock, pencil and trash options. The download arrow in the grid’s title bar is Export .',
     'Access review and the access report',
