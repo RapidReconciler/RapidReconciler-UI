@@ -392,6 +392,12 @@
 
   var rc = window.RR_CONFIG || {};
   var params = new URLSearchParams(window.location.search);
+  // An address on the link (?agent=, ?auth=) comes without its https:// since UI-271: the site's
+  // firewall answers 403 to any link with a full URL in its query. http:// is always written.
+  function linkBase(name) {
+    var v = (params.get(name) || '').trim();
+    return !v || /^https?:\/\//i.test(v) ? v : 'https://' + v;
+  }
   var here = window.location;
 
   // RRENV resolves a key for the running mode: RR_CONFIG wins when set, else
@@ -425,9 +431,9 @@
   var isLoopHost = function (h) { return /^(?:localhost|127(?:\.\d{1,3}){3}|::1|\[::1\])$/i.test(String(h || '')); };
   var hostOfUrl = function (u) { try { return new URL(u).hostname; } catch (_) { return ''; } };
   var AUTH_CONFIGURED = envGet('authBase') || envGet('valcBase') || '';
-  var AUTH_DROPPED = !params.get('auth') && !!AUTH_CONFIGURED
+  var AUTH_DROPPED = !linkBase('auth') && !!AUTH_CONFIGURED
                      && isLoopHost(hostOfUrl(AUTH_CONFIGURED)) && !isLoopHost(here.hostname);
-  var AUTH_BASE = params.get('auth') || (AUTH_DROPPED ? '' : AUTH_CONFIGURED);
+  var AUTH_BASE = linkBase('auth') || (AUTH_DROPPED ? '' : AUTH_CONFIGURED);
   var ENV_MISSING = (window.RRENV && window.RRENV.missing) ? window.RRENV.missing() : [];
   var ENV_MODE    = (window.RRENV && window.RRENV.mode) ? window.RRENV.mode() : '(unknown)';
   // B — the agent on the app server. ?agent= wins; then the dev
@@ -462,7 +468,7 @@
   var SESSION_DB = SESSION_DBS.length && typeof RRDBX.name === 'function' ? RRDBX.name() : '';
   var REMEMBERED = (typeof RRDBX.lastServer === 'function') ? RRDBX.lastServer() : null;
   var COMMS = (function () {
-    if (params.get('agent')) return { base: params.get('agent'), src: 'link' };
+    if (linkBase('agent')) return { base: linkBase('agent'), src: 'link' };
     var s = (typeof RRDBX.sessionBase === 'function') ? RRDBX.sessionBase()
           : (typeof RRDBX.agentBase === 'function' ? RRDBX.agentBase() : '');   // an old cached config.js
     if (s) return { base: s, src: 'session' };

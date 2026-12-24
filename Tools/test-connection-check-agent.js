@@ -244,6 +244,10 @@ async function suite(script, label) {
     + '&auth=' + encodeURIComponent('https://valc.example.test') });
   check('H2 a link with &auth= pings that base', pings(h2), ['https://valc.example.test']);
   check('H2 and leg 3 goes green on its answer', h2.legs[3], GREEN);
+  const vb = await load(script, { help: true, search: '?agent=' + encodeURIComponent('rr.example.test:34537')
+    + '&auth=' + encodeURIComponent('valc.example.test') });
+  check('H2b a link without https:// (the firewall refuses it with) tests the same https addresses',
+        [comms(vb), pings(vb)], [['https://rr.example.test:34537'], ['https://valc.example.test']]);
   const h3 = await load(script, { token: token('rr.example.test:34537') });
   check('H3 CONTROL: on the dev box (page on localhost) the configured localhost:8080 is still pinged', pings(h3), ['http://localhost:8080']);
 }
@@ -304,8 +308,8 @@ async function suite(script, label) {
 
   // UI-251: the loopback rule off must redden H1 (the help site pings localhost:8080 again), and leave
   // H2 (an explicit auth) and H3 (the dev box) green.
-  const MUT6 = SCRIPT.replace("var AUTH_BASE = params.get('auth') || (AUTH_DROPPED ? '' : AUTH_CONFIGURED);",
-                              "var AUTH_BASE = params.get('auth') || AUTH_CONFIGURED;");
+  const MUT6 = SCRIPT.replace("var AUTH_BASE = linkBase('auth') || (AUTH_DROPPED ? '' : AUTH_CONFIGURED);",
+                              "var AUTH_BASE = linkBase('auth') || AUTH_CONFIGURED;");
   if (MUT6 === SCRIPT) { console.log('  HARNESS BROKEN: the sixth mutation changed nothing'); process.exit(1); }
   failures = 0; reds = [];
   console.log = () => {};
