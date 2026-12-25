@@ -10881,11 +10881,18 @@
     if (blocked === 'done') blocked = '';
     return { warm: cxr.loaded, blocked: blocked, n: Object.keys(items).length, qty: qty, amt: amt, qtyMag: qtyMag, amtMag: amtMag };
   }
+  // UI-288: the ONE producer of "what comes first today". The banner and the AI's day read both ask it, so they cannot
+  // name different jobs. Owner 2026-12-25: a Data Health problem comes first, then the viewed period, because a variance
+  // built on bad data comes back. Null when no check found anything; a check that could not run is not a finding.
+  function _analystFirstJob(h) {
+    var c = ((h && h.detected) || [])[0];
+    return c ? { title: c.factTitle || 'the top item' } : null;
+  }
   // The brief's system prompt — the three surface playbooks combined, so the lead
   // REASONS (repost-first order, the F4102/F41021 split, cardex account-blindness,
   // priority ranking) rather than restating a count. Sourced from the shared
   // config.js catalog when present.
-  function _analystDayBriefGrounding() {
+  function _analystDayBriefGrounding(first) {
     var parts = ['You are RapidReconciler AI, a senior JDE inventory-reconciliation consultant. Reason from these rules:'];
     if (window.RRV8 && RRV8.ROLLFORWARD_GROUNDING) { var rf = RRV8.ROLLFORWARD_GROUNDING; parts.push(Array.isArray(rf) ? rf.join('\n') : rf); }
     parts.push('GL-CLASS: a blank GL class is just another code — it posts when the DMAAI carries a **** wildcard/default. The real finding is a GL-class SPLIT across the item master (F4101), item branch (F4102) and item location (F41021). R31802A and RR both take the class from the LOCATION, so a split does NOT misroute a manufacturing document and does NOT explain an account mismatch. What it does is split the item identity: RR keys items on GL class, so one item ends up holding the on-hand and another the cardex, and the balance reads as a whole-balance cardex variance rather than a delta. Doc-type agnostic — never gate it on IC/IM activity, never call it not affecting reconciliation, and never route it to Transaction Variance, which has no GL-class check.');
@@ -10903,7 +10910,10 @@
     // are not looking at and may already have dealt with, and a brief that opens on it
     // reads as "you have a $76K problem" (owner 2026-08-13). Same shape as the
     // $76K/$3/$2/$2 defect: right numbers, wrong subject.
-    parts.push('OPEN ON THE VIEWED PERIOD, always, whatever ranks highest. If the viewed period is immaterial, say so plainly in the first sentence and name its amount — "Apr 30, 2023 is immaterial at $2" — before anything else. Only then, and only in a following sentence, may you raise a larger amount from another period in the open window, and you must name that period and say it is still open rather than implying it is the reader\'s problem today. Never open a brief with an amount from a period the reader is not viewing.');
+    // UI-288: that ruling was about amounts, and it still holds. When Data Health found
+    // something, that is the first job and the viewed period comes second.
+    if (first) parts.push('OPEN ON THE START HERE ITEM named in the facts, always, whatever ranks highest; PRIORITY only ranks what comes after it. A variance built on bad data comes back, so the data is fixed first. The viewed period comes second: if it is immaterial, say so and name its amount. Never put an amount from a period the reader is not viewing in the opening bullet, even when the START HERE item carries one: name the item and what to do about it, and leave that amount out. Anywhere else, an amount from another period names that period and says it is still open.');
+    else parts.push('OPEN ON THE VIEWED PERIOD, always, whatever ranks highest. If the viewed period is immaterial, say so plainly in the first sentence and name its amount — "Apr 30, 2023 is immaterial at $2" — before anything else. Only then, and only in a following sentence, may you raise a larger amount from another period in the open window, and you must name that period and say it is still open rather than implying it is the reader\'s problem today. Never open a brief with an amount from a period the reader is not viewing.');
     parts.push('REVIEWED: the facts say whether the viewed period is already marked reviewed. If it is NOT, and the period is immaterial and nothing else is outstanding, suggest marking it reviewed as the next action. If it IS already reviewed, say that instead and suggest nothing — do not tell an analyst to do something they have already done.');
     parts.push('PERIODS: "open window", "viewed period" and "numbers current to" are three different things and the facts label each one. Quote them by their date. Do not compress any of them into "the current period".');
     return parts.join('\n');
@@ -11028,7 +11038,7 @@
     var coLabel = scrub ? 'this company' : ('company ' + co);
     var _word = function (n) { return _ALH_WORDS[n] ? (_ALH_WORDS[n].charAt(0).toUpperCase() + _ALH_WORDS[n].slice(1)) : String(n); };
     var fallback = nAttn
-      ? (_word(nAttn) + ' thing' + (nAttn === 1 ? '' : 's') + ' need' + (nAttn === 1 ? 's' : '') + ' you today — start with <b>' + esc((h.detected[0] && h.detected[0].factTitle) || 'the top item') + '</b>.')
+      ? (_word(nAttn) + ' thing' + (nAttn === 1 ? '' : 's') + ' need' + (nAttn === 1 ? 's' : '') + ' you today — start with <b>' + esc(_analystFirstJob(h).title) + '</b>.')
       : nOpen
         ? ('Nothing turned up for ' + esc(coLabel) + ', but ' + _word(nOpen).toLowerCase() + ' check' + (nOpen === 1 ? '' : 's') + ' could not be run — start with <b>' + esc((h.open[0] && h.open[0].factTitle) || 'the top item') + '</b>.')
         : ('Everything checks out for ' + esc(coLabel) + ' — nothing needs you today.');
@@ -11048,8 +11058,10 @@
     if (exposure === 'off') return Promise.resolve({ ok: false, why: plain + ' ' + aiOffWhy('summaries').why });
     var scrub = RRAI.masks(exposure);
     var nAttn = (h.detected || []).length, nOpen = (h.open || []).length;
+    var first = _analystFirstJob(h);   // the same answer the banner printed (UI-288)
     var facts = [];
     facts.push('COMPANY: ' + (scrub ? 'this company' : ('Co ' + co)) + ' · currency ' + (ccy || 'n/a') + '.');
+    if (first) facts.push('START HERE (the first job today, already named on the page): Data Health - ' + first.title + '.');
     facts.push('== DATA HEALTH ==');
     // Labelled by state. A check that could not be answered used to be handed to the
     // model as NEEDS ATTENTION, which is how a "not evaluated" fact came back out as
@@ -11082,7 +11094,7 @@
     })();
     facts.push('== CARDEX (F41021 on-hand vs F4111 cardex; account-blind) ==');
     _analystCardexFacts(co, ccy, scrub).forEach(function (f) { facts.push(f); });
-    var sys = _analystDayBriefGrounding();
+    var sys = _analystDayBriefGrounding(first);
     var prompt = 'You are giving a JDE inventory-reconciliation analyst the ONE thing to start with today, across their three surfaces (Data Health, Transaction Variance, Cardex).\n'
       + 'These are the ONLY facts you may use (never invent a number, an account, an item, or a step):\n' + facts.join('\n') + '\n'
       + (window.RRV8 && RRV8.dataAccessLine ? RRV8.dataAccessLine(exposure) + '\n' : '')
@@ -11093,7 +11105,12 @@
       // had to move together (owner 2026-08-13). The brief now opens on the period the
       // analyst is looking at and ranks in the SECOND clause, which keeps the priority
       // ladder without making a period the reader is not on sound like today's job.
-      + 'The three surfaces are shown as clickable chips on the page, so DO NOT list all of them. Write at most TWO bullets: (1) open on the VIEWED PERIOD named in the facts — if it is immaterial, say so and give its amount; (2) then, only if something elsewhere in the open window is genuinely more urgent, name it WITH ITS OWN PERIOD as the thing to work next. If the viewed period is immaterial and nothing else is outstanding, say so and follow the REVIEWED rule. If nothing is actionable anywhere, say that plainly in one bullet. No greeting.\n'
+      // UI-288: a Data Health finding takes the first bullet, and the viewed period the
+      // second. Both this sentence and the grounding rule read _analystFirstJob.
+      + 'The three surfaces are shown as clickable chips on the page, so DO NOT list all of them. '
+      + (first
+        ? 'Write at most TWO bullets: (1) start with the START HERE item, by its name, and say what to do about it, with no amount from a period other than the VIEWED PERIOD; (2) then the VIEWED PERIOD named in the facts — its largest open variance and amount, or that it is immaterial and its amount; leave this bullet out when the facts say transaction variance is not read yet. No greeting.\n'
+        : 'Write at most TWO bullets: (1) open on the VIEWED PERIOD named in the facts — if it is immaterial, say so and give its amount; (2) then, only if something elsewhere in the open window is genuinely more urgent, name it WITH ITS OWN PERIOD as the thing to work next. If the viewed period is immaterial and nothing else is outstanding, say so and follow the REVIEWED rule. If nothing is actionable anywhere, say that plainly in one bullet. No greeting.\n')
       // The 32-word budget was itself part of the defect: the shortest way to place an
       // amount in time is "current-period", and that phrase was true of the window and
       // false of the period on screen. Six more words buys the period name.
