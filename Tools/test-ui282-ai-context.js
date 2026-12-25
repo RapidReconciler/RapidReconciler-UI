@@ -19,6 +19,7 @@
  *   H2  UI-284: Home's suggestions come from page state (the drilled or largest out-of-balance company, an open entry
  *       modal, the analyst's day read, the administrator's day items), and each is asked on its own path
  *       under the admin feature; reading its context chooses no company
+ *   H3  UI-288: the analyst's two ways of asking for the first job both get the day read
  *   T1  In Transit routes a view with an assistant to itAskRun and one without to the default path
  *   F1  As Of asks the free-text path
  *   F2  As Of suggests its two former Ask-card chips and asks each on its own path (UI-284)
@@ -204,6 +205,19 @@ async function run(srcs) {
     check('H1b', 'Home: no period on the admin view, the accountant\'s period on the accountant view',
       ctxAdm.view === 'admin' && ctxAdm.period === '' && ctxRec.period === 'Nov 2026', JSON.stringify({ ctxAdm, ctxRec }));
 
+    // H3 (UI-288): the panel's general question is the day read's in other words, so it gets the day read; a question
+    // about a variance, or a longer one, stays free text, and the accountant's is untouched.
+    calls.length = 0;
+    role = 'analyst';
+    const general = sugg().slice(-1)[0];
+    for (const q of [general, 'what should i start with today', 'Which transaction variance should I work first?',
+      'What should I work on first in Purchasing?']) await C.ask(q);
+    role = 'accountant'; await C.ask(general);
+    check('H3', 'Home: both ways the analyst asks for the first job get the day read',
+      general === 'What should I work on first?' && JSON.stringify(calls) === JSON.stringify(['day:', 'day:',
+        'analyst:Which transaction variance should I work first?', 'analyst:What should I work on first in Purchasing?',
+        'accountant:What should I work on first?']), JSON.stringify(calls));
+
     calls.length = 0;
     const got = {};
     role = 'accountant'; sv = 'rec'; got.rec = sugg();
@@ -285,6 +299,7 @@ function mutate(src, from, to, what) {
     ['Home sends the analyst to the accountant\'s builder', 'H1', Object.assign({}, base, { home: mutate(HOME_BLOCK, "if (role === 'analyst') return _analystAskRun(q);", "if (role === 'analyst') return _acctAskRun(q);", 'home route') })],
     ['the tab\'s category tag is left on the title (UI-286)', 'C1b', Object.assign({}, base, { ctx: mutate(CTX_SRC, ".replace(/^\\s*\\[[^\\]\\n]{1,16}\\]\\s*/, '')", '', 'tag strip') })],
     ['Home sends the period on the admin view (UI-286)', 'H1b', Object.assign({}, base, { home: mutate(HOME_BLOCK, "period: role === 'admin' ? '' : (_briefScope().period || '')", "period: _briefScope().period || ''", 'admin period') })],
+    ['the general question goes back to the free-text path (UI-288)', 'H3', Object.assign({}, base, { home: mutate(HOME_BLOCK, 'HOME_Q_FIRST_RE.test(q)', 'q === HOME_Q_DAY', 'first job') })],
     ['a to-do item is asked "what is wrong" (UI-286)', 'H2', Object.assign({}, base, { home: mutate(HOME_BLOCK, "(it.state === 'attention' || it.state === 'watch') && ", '', 'admin state') })],
   ];
   let armFail = 0;
