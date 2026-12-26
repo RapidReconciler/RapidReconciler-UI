@@ -253,7 +253,13 @@ FOOTER = "\n\n\U0001F916 Generated with [Claude Code](https://claude.com/claude-
 
 # --------------------------------------------------------------------------- process helpers
 
+# 2026-12-26: the dev box slows ten to eighty times when its burst runs out, and its size is fixed. `--patience N` gives every
+# command N times its usual limit. The same tests run and the same results pass or fail; only the waiting changes.
+PATIENCE = 1
+
+
 def run(cmd, cwd=None, timeout=180, stdin_text=None, env_extra=None):
+    timeout = timeout * PATIENCE
     env = dict(os.environ)
     # Never let a credential prompt open from an unattended run.
     env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
@@ -1358,7 +1364,7 @@ def java_batch_test(work, changed, log_file=None):
     what = "%d Java test class(es)" % len(names) if names else "the Java compile"
     if rc != 0:
         if rc == 124:
-            return False, lines + ["%s did not finish in %d s. %s" % (what, JAVA_TEST_TIMEOUT, where)]
+            return False, lines + ["%s did not finish in %d s. %s" % (what, JAVA_TEST_TIMEOUT * PATIENCE, where)]
         errors = []
         for l in text.splitlines():
             l = l.strip()
@@ -1606,7 +1612,7 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     where = " Full output: %s" % log_file if log_file else ""
     if rc != 0:
         if rc == 124:
-            return False, lines + ["the %d suite(s) did not finish in %d s.%s" % (len(suites), BATCH_SUITE_TIMEOUT, where)]
+            return False, lines + ["the %d suite(s) did not finish in %d s.%s" % (len(suites), BATCH_SUITE_TIMEOUT * PATIENCE, where)]
         failed = [l.strip() for l in text.splitlines() if l.strip().startswith("FAILED: ")]
         errors = []
         for l in text.splitlines():
@@ -2259,6 +2265,15 @@ def cmd_install_task(_args):
 
 def self_test():
     print("ship.py --self-test")
+    global PATIENCE
+    slow = [sys.executable, "-c", "import time; time.sleep(3)"]
+    cut = run(slow, timeout=1)
+    PATIENCE = 40
+    waited = run(slow, timeout=1)
+    PATIENCE = 1
+    if (cut[0], cut[2], waited[0]) != (124, "timed out after 1s", 0):
+        print("FAIL patience: %r then %r" % (cut, waited))
+        return 1
     fails = []
 
     def check(label, got, want):
@@ -3000,6 +3015,8 @@ def main(argv):
         p.add_argument("--batch", metavar="NAME",
                        help="in a queued repo (Valc), the batch this branch ships in, like release-band or sales "
                             "(HK-60); a re-queue or a branch stacked on a queued one keeps its batch")
+        p.add_argument("--patience", type=int, default=1, choices=range(1, 41), metavar="N",
+                       help="give every command N times its usual time limit, for a slow dev box; no test is skipped")
     q = sub.add_parser("queue")
     q.add_argument("--drop", metavar="BRANCH")
     y = sub.add_parser("sync")
@@ -3025,6 +3042,8 @@ def main(argv):
         return cmd_queue(a)
     if a.cmd == "docs":
         return cmd_docs(a)
+    global PATIENCE
+    PATIENCE = a.patience
     return cmd_ship(a)
 
 
