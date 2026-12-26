@@ -1331,7 +1331,7 @@ def java_sources(work, rel):
     return {f.relative_to(work).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in root.rglob("*.java")}
 
 
-def java_batch_test(work, changed, log_file=None):
+def java_batch_test(work, changed, log_file=None, tree=None, passed_file=None):
     """-> (ok, lines). Compiles the batch tree and runs the Java tests the batch reaches (HK-61)."""
     lines = []
     if not (work / "pom.xml").exists() or not any(
@@ -1346,6 +1346,12 @@ def java_batch_test(work, changed, log_file=None):
     for test, main in java_windows_only(changed, tests, java_sources(work, JAVA_MAIN)):
         lines.append("!! %s builds a real file path and uses %s, which has a drive-letter rule. It can pass on this "
                      "Windows box and fail on CI's Linux, as batch #1307 did; no run here can show it. Check it." % (test, main))
+    if tree and names:
+        # The same Java, resources and pom: these classes already compiled and passed (HK-64).
+        kept = java_still_passed(work, tree, passed_file) & set(names)
+        if kept == set(names):
+            lines.append("%d Java test class(es) keep their pass: no Java, resource or pom file changed since." % len(kept))
+            return True, lines
     env, problem = java_env(work)
     if problem:
         return False, lines + ["cannot run the batch's Java tests: %s." % problem]
@@ -1383,6 +1389,7 @@ def java_batch_test(work, changed, log_file=None):
     if not ran:
         return False, lines + ["Maven passed but reported no test run for %s. %s" % (what, where)]
     lines.append("%s passed on the batch tree: %d test(s), %d skipped (%d s)." % (what, ran, skipped, time.time() - started))
+    passed_save(passed_file, "java", names, tree)
     return True, lines
 
 
@@ -1491,8 +1498,87 @@ def wait_for_suite_slot(max_wait=900, poll=30):
         waited += poll
 
 
+# HK-64 (2026-12-26): on a throttled box the whole batch test takes over two hours, and a red suite used to cost all of it
+# again. A suite keeps its pass from an earlier batch tree while nothing it reads has changed since. The tree's own
+# selector answers that (the one CI trusts), and only a suite whose reads the trace gate found clean is recorded. The Java
+# tests keep theirs only while no Java, resource or pom file changed at all: their selection goes by name, not by a trace.
+PASSED_FILE = STATE_DIR / "batch-passed.json"
+PASSED_DAYS = 7
+SUITE_MAP = ".github/scripts/js-suite-map.txt"
+
+
+def passed_load(passed_file):
+    """-> {"js": {suite: [tree, when]}, "java": {test class: [tree, when]}}, without what is too old to trust."""
+    try:
+        d = json.loads(Path(passed_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        d = {}
+    limit = time.time() - PASSED_DAYS * 86400
+    return {k: {n: v for n, v in (d.get(k) or {}).items() if v[1] >= limit} for k in ("js", "java")}
+
+
+def passed_save(passed_file, kind, names, tree):
+    if not passed_file or not tree or not names:
+        return
+    d = passed_load(passed_file)
+    d[kind].update({n: [tree, time.time()] for n in names})
+    tmp = Path(str(passed_file) + ".tmp")
+    tmp.write_text(json.dumps(d, indent=1, sort_keys=True), encoding="utf-8")
+    os.replace(str(tmp), str(passed_file))
+
+
+def map_lines(text):
+    return {l.partition(":")[0].strip(): sorted(l.partition(":")[2].split())
+            for l in (text or "").splitlines() if l.strip() and not l.lstrip().startswith("#")}
+
+
+def tree_changes(work, old, new):
+    """-> the files that differ between two trees, or None when git cannot say (an old tree may have been pruned)."""
+    out = git_out(work, "diff", "--name-only", old, new)
+    return None if out is None else [f for f in out.splitlines() if f.strip()]
+
+
+def suites_still_passed(work, aux, tree, suites, passed_file, selector):
+    """-> the suites among `suites` that passed on an earlier tree and that nothing changed since reaches."""
+    by_tree, kept = {}, set()
+    for n, (old, _) in passed_load(passed_file)["js"].items():
+        if n in suites:
+            by_tree.setdefault(old, set()).add(n)
+    for i, (old, names) in enumerate(sorted(by_tree.items())):
+        changed = tree_changes(work, old, tree)
+        if changed is None:
+            continue
+        if SUITE_MAP in changed:
+            # The selector runs everything when its map changes. What a suite read is what counts: its own line.
+            was, now = (map_lines(git_out(work, "show", "%s:%s" % (t, SUITE_MAP))) for t in (old, tree))
+            names = {n for n in names if n in now and was.get(n) == now[n]}
+            changed = [f for f in changed if f != SUITE_MAP]
+        if changed:
+            out_file = aux / ("since-%d.txt" % i)
+            rc, out, err = run([sys.executable, str(selector), "select", str(out_file)], cwd=str(work),
+                               stdin_text="\n".join(changed) + "\n", timeout=120)
+            if rc != 0 or not out_file.exists():
+                continue
+            names = names - {l.strip() for l in out_file.read_text(encoding="utf-8").splitlines()}
+        kept |= names
+    return kept
+
+
+def java_still_passed(work, tree, passed_file):
+    """-> the Java test classes that passed on an earlier tree with the same Java, resource and pom files."""
+    same = {}
+
+    def unchanged(old):
+        if old not in same:
+            changed = tree_changes(work, old, tree)
+            same[old] = changed is not None and not any(
+                f == "pom.xml" or f.startswith((JAVA_MAIN, JAVA_TEST, JAVA_RESOURCES)) for f in changed)
+        return same[old]
+    return {n for n, (old, _) in passed_load(passed_file)["java"].items() if unchanged(old)}
+
+
 def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_file=None, fetch=True,
-                     wait_slot=None, after=()):
+                     wait_slot=None, after=(), passed_file=None):
     """-> (ok, lines). `others` is [(branch, sha)] in queue order without this branch; `sha` is this branch's tip.
     HK-60: `others` is every branch that ships before this one (the batches ahead and its own batch's earlier
     branches), and `after` the batches behind it, in shipping order, so one tree is what each later Release builds in
@@ -1517,7 +1603,8 @@ def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_
         return False, ["could not make the batch worktree: %s" % first_line(err or out)]
     aux = Path(tempfile.mkdtemp(prefix="ship-batch-"))
     try:
-        return _batch_tree_check(work, aux, list(others), sha, label, node_modules, log_file, wait_slot, list(after))
+        return _batch_tree_check(work, aux, list(others), sha, label, node_modules, log_file, wait_slot, list(after),
+                                 passed_file)
     finally:
         git(path, "worktree", "remove", "--force", str(work), timeout=300)
         remove_tree(str(work))
@@ -1525,7 +1612,7 @@ def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_
         remove_tree(str(aux))
 
 
-def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wait_slot=None, after=()):
+def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wait_slot=None, after=(), passed_file=None):
     lines = []
     for name, s in others + [(label, sha)] + list(after):
         mine = name == label and s == sha
@@ -1559,6 +1646,8 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     if changed is None:
         return False, lines + ["could not diff the batch tree against origin/main."]
     files = [f for f in changed.splitlines() if f.strip()]
+    tree = git_out(work, "rev-parse", "HEAD^{tree}") if passed_file else None
+    tree = tree.strip() if tree else None
     if wait_slot:
         try:
             note = wait_slot()
@@ -1567,7 +1656,8 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
         if note:
             lines.append(note)
     # HK-61: Java first. It is the shorter run, so a red one is known sooner.
-    ok, said = java_batch_test(work, files, log_file=str(log_file)[:-4] + "-java.log" if log_file else None)
+    ok, said = java_batch_test(work, files, log_file=str(log_file)[:-4] + "-java.log" if log_file else None,
+                               tree=tree, passed_file=passed_file)
     lines += said
     if not ok:
         return False, lines
@@ -1588,6 +1678,14 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     if not suites:
         lines.append("no node suite reads a file the batch changes (CI would run none).")
         return True, lines
+    if tree:
+        kept = suites_still_passed(work, aux, tree, set(suites), passed_file, selector)
+        if kept:
+            lines.append("%d suite(s) keep their pass from an earlier batch tree: nothing they read changed since." % len(kept))
+            suites = [n for n in suites if n not in kept]
+            if not suites:
+                return True, lines
+            suites_file.write_text("".join(n + "\n" for n in suites), encoding="utf-8")
     if (work / "package.json").exists() and not (node_modules and Path(node_modules).is_dir()):
         return False, lines + ["cannot run the %d suite(s): no node_modules at %s (run `npm ci` in the main clone)."
                                % (len(suites), node_modules)]
@@ -1618,6 +1716,18 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
         for l in text.splitlines():
             if re.search(r"\b(Reference|Type|Syntax|Range)Error\b", l) and l.strip() not in errors:
                 errors.append(l.strip()[:200])
+        bad = {f.split(": ", 1)[1].strip() for f in failed}
+        good = [n for n in suites if n not in bad]
+        # Only a finished run that named its failures, all of them suites it was given, says the rest passed.
+        if tree and good and bad and bad <= set(suites):
+            clean = True
+            if tracer.exists():
+                good_file = aux / "js-passed.txt"
+                good_file.write_text("".join(n + "\n" for n in good), encoding="utf-8")
+                clean = run([sys.executable, str(selector), "check-trace", str(trace_file), str(work), str(good_file)],
+                            cwd=str(work), timeout=120)[0] == 0
+            if clean:
+                passed_save(passed_file, "js", good, tree)
         return False, lines + ["%d suite(s) ran on the batch tree and %s failed:" % (len(suites), len(failed) or "some")] \
             + ["  " + f for f in failed] + ["  " + e for e in errors[:3]] + ([where.strip()] if where else [])
     if tracer.exists():
@@ -1626,6 +1736,7 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
         if rc != 0:
             return False, lines + ["the suites passed, but a suite read a file its js-suite-map line lacks, which CI's "
                                    "read-trace gate fails:"] + ["  " + l for l in (out + err).strip().splitlines()[-8:]]
+    passed_save(passed_file, "js", suites, tree)
     lines.append("%d suite(s) passed on the batch tree (%d s)%s." % (len(suites), time.time() - started,
                                                                      ", read-trace gate clean" if tracer.exists() else ""))
     return True, lines
@@ -1797,7 +1908,7 @@ def cmd_queue_branch(args, path, repo, branch, commits, sha, checks):
         ok, lines = batch_tree_check(path, others, sha, branch, STATE_DIR / ("batch-check-%d" % os.getpid()),
                                      node_modules=main_clone / "node_modules" if main_clone else None,
                                      log_file=STATE_DIR / ("batch-check-%s.log" % safe),
-                                     wait_slot=wait_for_suite_slot, after=after)
+                                     wait_slot=wait_for_suite_slot, after=after, passed_file=PASSED_FILE)
         for line in lines:
             say("  " + line)
         if not ok:
@@ -2266,11 +2377,13 @@ def cmd_install_task(_args):
 def self_test():
     print("ship.py --self-test")
     global PATIENCE
+    asked = PATIENCE
     slow = [sys.executable, "-c", "import time; time.sleep(3)"]
+    PATIENCE = 1
     cut = run(slow, timeout=1)
     PATIENCE = 40
     waited = run(slow, timeout=1)
-    PATIENCE = 1
+    PATIENCE = asked   # the rest runs with what the caller gave
     if (cut[0], cut[2], waited[0]) != (124, "timed out after 1s", 0):
         print("FAIL patience: %r then %r" % (cut, waited))
         return 1
@@ -2627,7 +2740,7 @@ def self_test():
               (False, True, True))
         ok4, t4 = bt_run([("b", sb), ("c", sc)], "p", sp)
         check("batch test: a queued branch that conflicts is left out, as VALC leaves it out, and this one passes",
-              (ok4, "left out" in t4 and "c:" in t4), (True, True))
+              (ok4, "left out" in t4 and "c:" in t4, "" if ok4 else t4), (True, True, ""))
         def busy():
             raise TimeoutError("another suite has run on this box for 900 s")
         ok5, t5 = batch_tree_check(w, [], sb, "b", bt / "batch", wait_slot=busy)
@@ -2644,6 +2757,47 @@ def self_test():
               (False, True))
         check("batch test: control, a later batch it does not break passes",
               batch_tree_check(w, [], sp, "p", bt / "batch", after=[("a", sa)])[0], True)
+        # HK-64: a suite keeps its pass while nothing it reads changed, and never when something did. The stand-in
+        # selector picks a suite when its own file changed or it names a changed file.
+        put(".github/scripts/js_suite_inputs.py",
+            "import os, sys\nif sys.argv[1:2] == ['select']:\n    ch = [l.strip() for l in sys.stdin if l.strip()]\n"
+            "    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'test', 'js')\n"
+            "    names = sorted(f for f in os.listdir(d) if f.startswith('test-') and f.endswith('.js'))\n"
+            "    hit = lambda n: any(c.endswith('/' + n) or c.rsplit('/', 1)[-1] in open(os.path.join(d, n)).read() for c in ch)\n"
+            "    open(sys.argv[2], 'w').write(''.join(n + '\\n' for n in names if hit(n)))\n")
+        reads = ("const fs = require('fs'), path = require('path');\nconst t = fs.readFileSync(path.join(__dirname, '..', "
+                 "'..', '..', '%s'), 'utf8');\nif (/BAD/.test(t)) { process.exit(1); }\n")
+        k1 = commit("k1", "main", {".github/scripts/js_suite_inputs.py": (w / ".github/scripts/js_suite_inputs.py").read_text(encoding="utf-8"),
+                                   "one.txt": "ok\n", "two.txt": "BAD\n",
+                                   "src/test/js/test-one.js": reads % "one.txt",
+                                   "src/test/js/test-two.js": reads % "two.txt"}, "k1")
+        k2 = commit("k2", "k1", {"two.txt": "ok\n"}, "k2: two is fixed")
+        k3 = commit("k3", "k2", {"one.txt": "BAD\n"}, "k3: one breaks")
+        g("switch", "-q", "main")
+        g("push", "-q", "origin", "k1", "k2", "k3")
+        kept_file = bt / "passed.json"
+
+        def kp(sha_, file_=kept_file):
+            ok_, l_ = batch_tree_check(w, [], sha_, "k", bt / "batch", passed_file=file_)
+            return ok_, "\n".join(l_)
+        okk, tk = kp(k1)
+        check("batch test: a red run records what passed and never what failed (HK-64)",
+              (okk, sorted(passed_load(kept_file)["js"])), (False, ["test-one.js"]))
+        okk, tk = kp(k1)
+        check("batch test: the same tree again still fails: a red suite is never carried", (okk, "FAILED: test-two.js" in tk),
+              (False, True))
+        okk, tk = kp(k2)
+        check("batch test: after the fix only the red suite runs", (okk, "1 suite(s) keep their pass" in tk,
+                                                                     "1 suite(s) passed on the batch tree" in tk), (True, True, True))
+        okk, tk = kp(k3)
+        check("batch test: a kept suite whose input then breaks runs again and fails", (okk, "FAILED: test-one.js" in tk),
+              (False, True))
+        check("batch test: control, with no record every selected suite runs",
+              "2 suite(s) passed on the batch tree" in kp(k2, None)[1], True)
+        old = json.loads(kept_file.read_text(encoding="utf-8"))
+        kept_file.write_text(json.dumps({"js": {n: [v[0], v[1] - PASSED_DAYS * 86400 - 60] for n, v in old["js"].items()}}),
+                             encoding="utf-8")
+        check("batch test: a pass older than %d days is not kept" % PASSED_DAYS, passed_load(kept_file)["js"], {})
         # HK-61: #1307's shape, a Java test that fails on the batch tree. The stand-in Maven runs a class by reading it:
         # a class whose source says FAIL fails. The selection, the refusal and the report are the shipped code.
         fake = bt / "mvn.py"
@@ -2674,6 +2828,18 @@ def self_test():
                   (okj, "1 Java test class(es) passed on the batch tree: 1 test(s)" in tj), (True, True))
             okj, tj = bt_run([], "jn", sn)
             check("batch test: a Maven run that ran no test is not a pass", (okj, "reported no test run" in tj), (False, True))
+            jf = bt / "passed-java.json"
+            jp = commit("jp", "jm", {"notes.txt": "n\n"}, "jp: jm and a text file")
+            jq = commit("jq", "jp", {"src/main/java/x/Bar.java": "class Bar {}\n"}, "jq: another class")
+            g("switch", "-q", "main")
+            g("push", "-q", "origin", "jp", "jq")
+            batch_tree_check(w, [], sm, "jm", bt / "batch", passed_file=jf)
+            tj = "\n".join(batch_tree_check(w, [], jp, "jp", bt / "batch", passed_file=jf)[1])
+            check("batch test: Java keeps its pass while no Java, resource or pom file changed (HK-64)",
+                  ("keep their pass" in tj, "passed on the batch tree: 1 test" in tj), (True, False))
+            tj = "\n".join(batch_tree_check(w, [], jq, "jq", bt / "batch", passed_file=jf)[1])
+            check("batch test: any Java change runs the Java tests again",
+                  ("keep their pass" in tj, "passed on the batch tree: 1 test" in tj), (False, True))
             okj, tj = batch_tree_check(w, [], sp, "p", bt / "batch", after=[("jr", sr)])
             check("batch test: a later batch's failing Java test is caught too", okj, False)
         finally:
@@ -2995,6 +3161,8 @@ def main(argv):
     except Exception:
         pass
     if "--self-test" in argv:
+        if "--patience" in argv:
+            globals()["PATIENCE"] = int(argv[argv.index("--patience") + 1])
         return self_test()
     ap = argparse.ArgumentParser(prog="ship.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd")
