@@ -356,6 +356,10 @@ window.RR_ENVIRONMENTS = {
     // The older -qa names (rrvalc-qa, rrvalcadmin-qa) are V7's QA and serve no VALC 2.0.
     authBase:      'https://rrvalc-qav8.getgsi.com',
     valcBase:      'https://rrvalc-qav8.getgsi.com',
+    // VLC-480: the console's own address, where App Approval opens this app from. The same VALC
+    // answers both names, but a browser treats them as two sites, so a message to one never
+    // reaches a page open on the other. Read by qa-checks.js only; unset means valcBase.
+    valcConsole:   'https://rrvalcadmin-qav8.getgsi.com',
     // Each database's address comes in the sign-in token.
     testAgentBase: null,
     statusAnchor:  'https://rapidreconciler-prod.getgsi.com'
