@@ -10,7 +10,8 @@
  * V8 RECORDS NOTHING ITSELF. The tester signs in here as different users, none of whom may record a check. So the panel
  * asks the Releases page that opened it, by window message, and that page posts the result with the operator's own VALC
  * session (templates/releases.html, "VLC-480"). Both sides name the other's origin on every message they send and drop
- * any message from another one; VALC's origin is this environment's own `valcBase`, never something a link can say.
+ * any message from another one; VALC's origin is this environment's own `valcConsole` (or `valcBase`, where one address
+ * serves both, as on the dev box), never something a link can say.
  *
  *   V8 -> VALC   { rr: 'qa-checks', type: 'hello' }
  *                { rr: 'qa-checks', type: 'record', bundle, check, result: 'PASS'|'FAIL', note, seq }
@@ -90,7 +91,10 @@
     });
   }
   function valcOrigin() {
-    try { var b = window.RRENV && window.RRENV.get('valcBase'); return b ? new URL(b).origin : null; } catch (_) { return null; }
+    try {
+      var b = window.RRENV && (window.RRENV.get('valcConsole') || window.RRENV.get('valcBase'));
+      return b ? new URL(b).origin : null;
+    } catch (_) { return null; }
   }
   function load() { try { return JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch (_) { return null; } }
   function save() { try { sessionStorage.setItem(KEY, JSON.stringify({ open: S.open, state: S.state, notes: S.notes })); } catch (_) {} }

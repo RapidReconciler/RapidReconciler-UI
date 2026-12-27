@@ -334,6 +334,36 @@ class GitCheckoutParityTest(FixtureCase):
         self.assertIn('not tracked', str(cm.exception))
 
 
+    # UI-292, measured on QA 2026-12-27: IIS answered every file, in every release, with one ETag
+    # because each was dated 1980, so a browser asking about its old config.js was told to keep it.
+    def commit_at(self, when):
+        env = dict(os.environ, GIT_COMMITTER_DATE=when, GIT_AUTHOR_DATE=when)
+        subprocess.run(['git', '-C', self.root, '-c', 'user.name=t', '-c', 'user.email=t@example.com',
+                        'commit', '-q', '--allow-empty', '-m', 'release'], check=True, capture_output=True, env=env)
+
+    def dates(self, name):
+        r = pkg.package(self.root, '8.0.0', os.path.join(self.root, name))
+        with zipfile.ZipFile(r['zip']) as z:
+            return set(i.date_time for i in z.infolist()), r['zipSha256']
+
+    def test_every_file_is_dated_by_its_commit_so_two_releases_never_share_a_date(self):
+        self.commit_at('2026-12-26T18:30:10+05:00')
+        first, sha = self.dates('_a')
+        again, sha_again = self.dates('_b')
+        self.assertEqual(first, {(2026, 12, 26, 13, 30, 10)})      # UTC, the manifest included
+        self.assertEqual(sha, sha_again)
+        self.commit_at('2026-12-27T09:00:00+00:00')
+        self.assertEqual(self.dates('_c')[0], {(2026, 12, 27, 9, 0, 0)})
+
+    def test_a_checkout_with_no_commit_to_date_by_is_refused(self):
+        shutil.rmtree(os.path.join(self.root, '.git', 'refs', 'heads'))
+        os.makedirs(os.path.join(self.root, '.git', 'refs', 'heads'))
+        with self.assertRaises(pkg.Refusal) as cm:
+            pkg.package(self.root, '8.0.0', self.out)
+        self.assertIn('when this commit was made', str(cm.exception))
+
+
+
 class ArtifactTest(FixtureCase):
 
     def test_zip_manifest_and_sha256_agree(self):
@@ -408,6 +438,7 @@ class DevValuesTest(FixtureCase):
         cfg = ElementTree.fromstring(self.zipped(r, 'web.config').encode('utf-8'))
         self.assertEqual([a.get('value') for a in cfg.iter('add')], ['index.html'])
         self.assertIn('.json', [m.get('fileExtension') for m in cfg.iter('mimeMap')])
+        self.assertEqual([c.get('cacheControlMode') for c in cfg.iter('clientCache')], ['DisableCache'])
 
 
 class ThisRepositoryTest(unittest.TestCase):

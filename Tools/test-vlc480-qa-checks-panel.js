@@ -17,6 +17,8 @@
  *   P9  the Releases page closed: the panel says so and turns Pass and Fail off
  *   P10 the same answer again does not redraw the panel (the click that came with it would be lost)
  *   P11 text from VALC is escaped
+ *   P12 where the console has its own address, that address is the one spoken to and heard, not the sign-in one
+ *   E1  the shipped QA settings name the console App Approval is served on (QA 2026-12-27: they did not)
  *   S1  the screens the checklist's own sentences name, and none for one that names none
  *   S2  every screen's page exists, and each Home tab is one Home knows
  *   L1  every V8 page and the sign-in page load the panel after config.js
@@ -74,7 +76,7 @@ function boot(opts) {
     createElement(tag) { const e = element(); e.tag = tag; made.push(e); return e; }, addEventListener() {}
   };
   const location = { href: 'https://app.test' + at, pathname: at.split('?')[0] };
-  const win = { document, location, opener, RRENV: { get: (k) => (k === 'valcBase' ? opts.valc === undefined ? VALC : opts.valc : null) },
+  const win = { document, location, opener, RRENV: { get: (k) => (k === 'valcBase' ? opts.valc === undefined ? VALC : opts.valc : k === 'valcConsole' ? opts.console || null : null) },
     addEventListener(t, f) { (on[t] = on[t] || []).push(f); }, dispatchEvent() {} };
   win.window = win; win.self = win; win.top = win;
   const sb = Object.assign(win, { URL, JSON, console, CustomEvent: function () {}, sessionStorage: opts.session || store(), localStorage: opts.local || store(),
@@ -163,6 +165,13 @@ const T = {
   P11() {
     const p = boot(); p.state();
     return [/A &lt;b&gt;note&lt;\/b&gt;/.test(p.panel.innerHTML) && !/<b>note/.test(p.panel.innerHTML), ''];
+  },
+  P12() {
+    const C = 'https://console.test', s = JSON.parse(JSON.stringify(STATE)), p = boot({ console: C });
+    p.hear({ type: 'state', state: s }, VALC);
+    const deaf = !p.panel;
+    p.hear({ type: 'state', state: s }, C);
+    return [p.opener.got.length === 1 && p.opener.got[0].o === C && deaf && !!p.panel, JSON.stringify([p.opener.got, deaf, !!p.panel])];
   }
 };
 const SAY = {
@@ -176,7 +185,8 @@ const SAY = {
   P8: 'the next screen draws the panel at once with the note being typed',
   P9: 'the VALC tab closed: said, and Pass and Fail are off',
   P10: 'the same answer again redraws nothing; a new one does',
-  P11: 'text from VALC is escaped'
+  P11: 'text from VALC is escaped',
+  P12: 'a console with its own address is the one spoken to and heard'
 };
 
 console.log('RRV8/qa-checks.js: QA\'s manual checks in the app');
@@ -210,7 +220,17 @@ const pages = fs.readdirSync(path.join(ROOT, 'RRV8')).filter((f) => f.endsWith('
 const without = pages.filter(([f, c, q]) => { const s = read(f), a = s.indexOf('<script src="' + c + '"></script>'), b = s.indexOf('<script defer src="' + q + '"></script>'); return a < 0 || b < a; }).map((x) => x[0]);
 check('L1  all ' + pages.length + ' pages load it after config.js', pages.length > 15 && !without.length, without.join());
 
+// Read from the real settings as QA's host resolves them. The name is VALC's own (VALC_PUBLIC_BASE_URL, deploy/qav8).
+const cfgSrc = read('RRV8/config.js'), cfgWin = {};
+cfgWin.window = cfgWin; cfgWin.location = { hostname: 'rapidreconciler-qav8.getgsi.com' };
+const from = cfgSrc.indexOf('window.RR_HOST_MODES = {'), to = cfgSrc.indexOf('\n};', cfgSrc.indexOf('window.RRENV = {'));
+vm.runInNewContext(cfgSrc.slice(from, to + 3), cfgWin);
+check('E1  on QA the console is rrvalcadmin-qav8, and sign-in stays rrvalc-qav8',
+  cfgWin.RRENV.get('valcConsole') === 'https://rrvalcadmin-qav8.getgsi.com' && cfgWin.RRENV.get('valcBase') === 'https://rrvalc-qav8.getgsi.com',
+  JSON.stringify([cfgWin.RRENV.get('valcConsole'), cfgWin.RRENV.get('valcBase')]));
+
 const ARMS = [
+  ['the console address is not read', ["window.RRENV.get('valcConsole') || ", ''], 'P12'],
   ['any address is heard', [' || e.origin !== origin', ''], 'P4'],
   ['any window is heard', [' || e.source !== window.opener', ''], 'P4'],
   ['messages go to every address', ['w.postMessage(msg, origin)', "w.postMessage(msg, '*')"], 'P2'],
