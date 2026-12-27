@@ -65,8 +65,8 @@ Keep this file SHORT. Every line is paid for on every turn.
    failure is either a syntax error costing a retry or, worse, silent corruption
    of a real file. Four sessions have paid for this now.
 
-9. **EVERY RESPONSE:** confidence (0-100) at the top, token and cost estimate at
-   the bottom, Humanizer applied to deliverables, and no sugar-coating.
+9. **EVERY RESPONSE:** confidence (0-100) at the top, no token or cost line
+   (owner 2026-12-27), Humanizer applied to deliverables, and no sugar-coating.
 
 10. **FIX IT, DO NOT ASK.** When a row, a comment, or a measurement in front of
    you records a defect, fix it and report after. Stop and ask on exactly four
