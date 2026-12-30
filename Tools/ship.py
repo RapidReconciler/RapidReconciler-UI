@@ -1331,6 +1331,18 @@ def java_sources(work, rel):
     return {f.relative_to(work).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in root.rglob("*.java")}
 
 
+def maven_errors(text):
+    """-> what a failed Maven run said, as indented lines; its last lines when it named no error."""
+    errors = []
+    for l in text.splitlines():
+        l = l.strip()
+        if l.startswith("[ERROR]") and len(l) > 8 and l not in errors and not re.search(
+                r"Tests run:|<<< |To see the full|Re-run Maven|For more information|\[Help \d+\]|^\[ERROR\] (?:Failures|Errors):|"
+                r"See .*surefire|-> \[|dump", l):
+            errors.append(l)
+    return ["  " + e[:240] for e in errors[:8]] or ["  " + l[:240] for l in text.strip().splitlines()[-4:]]
+
+
 def java_batch_test(work, changed, log_file=None, tree=None, passed_file=None):
     """-> (ok, lines). Compiles the batch tree and runs the Java tests the batch reaches (HK-61)."""
     lines = []
@@ -1371,15 +1383,7 @@ def java_batch_test(work, changed, log_file=None, tree=None, passed_file=None):
     if rc != 0:
         if rc == 124:
             return False, lines + ["%s did not finish in %d s. %s" % (what, JAVA_TEST_TIMEOUT * PATIENCE, where)]
-        errors = []
-        for l in text.splitlines():
-            l = l.strip()
-            if l.startswith("[ERROR]") and len(l) > 8 and l not in errors and not re.search(
-                    r"Tests run:|<<< |To see the full|Re-run Maven|For more information|\[Help \d+\]|^\[ERROR\] (?:Failures|Errors):|"
-                    r"See .*surefire|-> \[|dump", l):
-                errors.append(l)
-        return False, lines + ["%s failed on the batch tree:" % what] + ["  " + e[:240] for e in errors[:8]] \
-            + ([] if errors else ["  " + l[:240] for l in text.strip().splitlines()[-4:]]) + ([where] if where else [])
+        return False, lines + ["%s failed on the batch tree:" % what] + maven_errors(text) + ([where] if where else [])
     if not names:
         lines.append("the batch tree's Java compiles (%d s); no Java test names a file it changes." % (time.time() - started))
         return True, lines
@@ -1391,6 +1395,53 @@ def java_batch_test(work, changed, log_file=None, tree=None, passed_file=None):
     lines.append("%s passed on the batch tree: %d test(s), %d skipped (%d s)." % (what, ran, skipped, time.time() - started))
     passed_save(passed_file, "java", names, tree)
     return True, lines
+
+
+# HK-65: the v8.0.43 batch (Valc #1395) passed everything here and went red on EntraSignInRecordWiringTest, 11 minutes into
+# its build. src/saml, src/entra and src/oidc compile only under their Maven profiles, so no run above sees them. This is
+# CI's `all profiles` leg with the tree's own chooser and checker, so the two run the same classes.
+PROFILE_LEG = ".github/scripts/profile_leg_tests.py"
+PROFILE_ROOTS = ("src/saml/", "src/entra/", "src/oidc/")
+PROFILE_INPUTS = ("pom.xml", PROFILE_LEG, JAVA_MAIN, JAVA_TEST, JAVA_RESOURCES) + PROFILE_ROOTS
+
+
+def profile_leg_test(work, changed, aux, log_file=None, tree=None, passed_file=None):
+    """-> (ok, lines). Compiles the batch tree with the sign-in profiles and runs the tests CI's `all profiles` leg runs.
+    It starts with `clean`, so it runs after the dependency scan: the scan's jar must not hold profile classes."""
+    if not (work / PROFILE_LEG).exists() or not any(f.startswith(PROFILE_INPUTS) for f in changed):
+        return True, []
+    if tree and java_still_passed(work, tree, passed_file, "profiles", PROFILE_INPUTS):
+        return True, ["the sign-in tests keep their pass: no Java, resource or pom file changed since."]
+    env, problem = java_env(work)
+    if problem:
+        return False, ["cannot run the sign-in tests: %s." % problem]
+    script, chosen = [sys.executable, str(work / PROFILE_LEG)], aux / "profile-tests.txt"
+    rc, out, err = run(script + ["select", "--out", str(chosen)], cwd=str(work), timeout=60)
+    names = (out or "").strip()
+    if rc != 0 or not names:
+        return False, ["the sign-in tests could not be chosen: %s" % first_line(err or out)]
+    started = time.time()
+    rc, out, err = run((MVN or [shutil.which("mvn") or "mvn"])
+                       + ["-B", "-o", "clean", "test", "-Psaml,entra,oidc", "-Dtest=" + names,
+                          "-Dsurefire.failIfNoSpecifiedTests=true"], cwd=str(work), env_extra=env, timeout=JAVA_TEST_TIMEOUT)
+    text = (out or "") + (err or "")
+    where = []
+    if log_file:
+        try:
+            Path(log_file).write_text(text, encoding="utf-8")
+            where = ["Full output: %s" % log_file]
+        except OSError:
+            pass
+    if rc == 124:
+        return False, ["the sign-in tests did not finish in %d s." % (JAVA_TEST_TIMEOUT * PATIENCE)] + where
+    if rc != 0:
+        return False, ["the sign-in tests (saml, entra, oidc) failed on the batch tree:"] + maven_errors(text) + where
+    rc, out, err = run(script + ["check", "--list", str(chosen)], cwd=str(work), timeout=60)
+    said = [l.strip() for l in ((out or "") + (err or "")).splitlines() if l.strip()]
+    if rc != 0:
+        return False, ["Maven passed, but not every sign-in test ran:"] + ["  " + l[:240] for l in said[:6]] + where
+    passed_save(passed_file, "profiles", ["all"], tree)
+    return True, ["the sign-in tests passed on the batch tree: %s (%d s)." % (said[0] if said else "", time.time() - started)]
 
 
 # HK-63: batch #1320 spent a build to report two library holes a local scan finds in seconds. So a batch that changes a
@@ -1508,13 +1559,13 @@ SUITE_MAP = ".github/scripts/js-suite-map.txt"
 
 
 def passed_load(passed_file):
-    """-> {"js": {suite: [tree, when]}, "java": {test class: [tree, when]}}, without what is too old to trust."""
+    """-> {"js": {suite: [tree, when]}, "java": {test class: [tree, when]}, "profiles": {"all": ...}}, without what is too old to trust."""
     try:
         d = json.loads(Path(passed_file).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         d = {}
     limit = time.time() - PASSED_DAYS * 86400
-    return {k: {n: v for n, v in (d.get(k) or {}).items() if v[1] >= limit} for k in ("js", "java")}
+    return {k: {n: v for n, v in (d.get(k) or {}).items() if v[1] >= limit} for k in ("js", "java", "profiles")}
 
 
 def passed_save(passed_file, kind, names, tree):
@@ -1564,17 +1615,16 @@ def suites_still_passed(work, aux, tree, suites, passed_file, selector):
     return kept
 
 
-def java_still_passed(work, tree, passed_file):
+def java_still_passed(work, tree, passed_file, kind="java", inputs=("pom.xml", JAVA_MAIN, JAVA_TEST, JAVA_RESOURCES)):
     """-> the Java test classes that passed on an earlier tree with the same Java, resource and pom files."""
     same = {}
 
     def unchanged(old):
         if old not in same:
             changed = tree_changes(work, old, tree)
-            same[old] = changed is not None and not any(
-                f == "pom.xml" or f.startswith((JAVA_MAIN, JAVA_TEST, JAVA_RESOURCES)) for f in changed)
+            same[old] = changed is not None and not any(f.startswith(inputs) for f in changed)
         return same[old]
-    return {n for n, (old, _) in passed_load(passed_file)["java"].items() if unchanged(old)}
+    return {n for n, (old, _) in passed_load(passed_file)[kind].items() if unchanged(old)}
 
 
 def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_file=None, fetch=True,
@@ -1589,7 +1639,8 @@ def batch_tree_check(path, others, sha, label, work_dir, node_modules=None, log_
     refused. Then it selects suites with the tree's own .github/scripts/js_suite_inputs.py from the tree's diff
     against origin/main (CI diffs the batch PR's merge commit against its first parent: the same files), runs them
     with the tree's own src/test/js/run-all.js, and, where the tree has the tracer, runs CI's read-trace gate.
-    HK-61: before the node suites it compiles the tree and runs the Java tests the batch reaches (java_batch_test)."""
+    HK-61: before the node suites it compiles the tree and runs the Java tests the batch reaches (java_batch_test).
+    HK-65: then CI's sign-in tests, which compile only under the saml, entra and oidc profiles (profile_leg_test)."""
     if fetch:
         rc, out, err = git(path, "fetch", "-q", "origin", timeout=300)
         if rc != 0:
@@ -1662,6 +1713,11 @@ def _batch_tree_check(work, aux, others, sha, label, node_modules, log_file, wai
     if not ok:
         return False, lines
     ok, said = dependency_scan(work, files)      # HK-63
+    lines += said
+    if not ok:
+        return False, lines
+    ok, said = profile_leg_test(work, files, aux, log_file=str(log_file)[:-4] + "-profiles.log" if log_file else None,
+                                tree=tree, passed_file=passed_file)      # HK-65
     lines += said
     if not ok:
         return False, lines
@@ -2805,8 +2861,12 @@ def self_test():
             "import os, pathlib, sys\n"
             "t = [a[7:] for a in sys.argv if a.startswith('-Dtest=')]\n"
             "if 'package' in sys.argv or 'verify' in sys.argv or '-o' not in sys.argv: sys.exit(9)\n"
-            "src = {p.stem: p.read_text() for p in pathlib.Path('src/test/java').rglob('*.java')}\n"
+            "prof = '-Psaml,entra,oidc' in sys.argv\n"
+            "if prof and 'clean' not in sys.argv: sys.exit(8)\n"
+            "roots = ['src/test/java'] + (['src/entra/test/java'] if prof else [])\n"
+            "src = {p.stem: p.read_text() for r in roots for p in pathlib.Path(r).rglob('*.java')}\n"
             "names = t[0].split(',') if t else []\n"
+            "if prof: open('ran.txt', 'w').write('' if any('UNREPORTED' in src[n] for n in names) else ' '.join(names))\n"
             "bad = [n for n in names if 'FAIL' in src[n]]\n"
             "for n in bad: print('[ERROR]   %s.reads:12 expected: <1> but was: <2>' % n)\n"
             "run = 0 if any('NOTHING' in src[n] for n in names) else len(names)\n"
@@ -2842,6 +2902,37 @@ def self_test():
                   ("keep their pass" in tj, "passed on the batch tree: 1 test" in tj), (False, True))
             okj, tj = batch_tree_check(w, [], sp, "p", bt / "batch", after=[("jr", sr)])
             check("batch test: a later batch's failing Java test is caught too", okj, False)
+            # HK-65: #1395's shape. The change is in src/main, the test that goes red is under src/entra, which only the
+            # profiles compile. The stand-in chooser picks every class there, as the tree's real one does.
+            leg = ("import pathlib, sys\n"
+                   "names = [p.stem for p in pathlib.Path('src/entra/test/java').rglob('*Test.java')]\n"
+                   "if sys.argv[1] == 'select':\n    open(sys.argv[3], 'w').write('\\n'.join(names)); print(','.join(names))\n"
+                   "else:\n    ran = open('ran.txt').read().split()\n"
+                   "    print('chosen %d, reported %d' % (len(names), len(ran))); sys.exit(0 if set(names) <= set(ran) else 1)\n")
+            entra = "src/entra/test/java/x/SignInTest.java"
+            s1 = commit("s1", "main", {PROFILE_LEG: leg, entra: "class SignInTest { }\n", foo: "class Foo { int s; }\n"}, "s1")
+            s2 = commit("s2", "s1", {entra: "class SignInTest { /* FAIL */ }\n"}, "s2: only a sign-in test")
+            s3 = commit("s3", "s1", {entra: "class SignInTest { /* UNREPORTED */ }\n"}, "s3")
+            s4 = commit("s4", "s1", {"notes.txt": "n\n"}, "s4: s1 and a text file")
+            g("switch", "-q", "main")
+            g("push", "-q", "origin", "s1", "s2", "s3", "s4")
+            pf = bt / "passed-profiles.json"
+
+            def sign_in(label, sha_, file_=None):
+                ok_, l_ = batch_tree_check(w, [], sha_, label, bt / "batch", passed_file=file_)
+                return ok_, "\n".join(l_)
+            oks, ts = sign_in("s2", s2)
+            check("batch test: #1395 reproduced (a failing sign-in test refuses the branch and is named, HK-65)",
+                  (oks, "sign-in tests" in ts, "SignInTest.reads:12" in ts), (False, True, True))
+            oks, ts = sign_in("s3", s3)
+            check("batch test: a sign-in test that never ran is not a pass", (oks, "not every sign-in test ran" in ts), (False, True))
+            oks, ts = sign_in("s1", s1, pf)
+            check("batch test: control, passing sign-in tests pass and say so", (oks, "sign-in tests passed" in ts), (True, True))
+            oks, ts = sign_in("s4", s4, pf)
+            check("batch test: the sign-in tests keep their pass while no Java, resource or pom file changed",
+                  (oks, "sign-in tests keep their pass" in ts), (True, True))
+            oks, ts = sign_in("s2", s2, pf)
+            check("batch test: a change under src/entra alone runs them again", (oks, "SignInTest.reads:12" in ts), (False, True))
         finally:
             MVN = real_mvn
         # --- HK-62: a git call that failed is not an empty answer. cmd_ship itself, on this repo.
