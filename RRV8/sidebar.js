@@ -1526,7 +1526,8 @@ ${adminSection}
     try {
       const start = localStorage.getItem('rrv8.sessionStart');
       if (!start) return Infinity;                 // dev token / no real session
-      const last = parseInt(localStorage.getItem('rrv8.lastActivity') || start, 10);
+      // UI-294: signing in is activity. lastActivity can be the session before's, and this is read before the page writes its own.
+      const last = Math.max(parseInt(start, 10), parseInt(localStorage.getItem('rrv8.lastActivity') || start, 10));
       if (isNaN(last)) return Infinity;
       return (last + IDLE_MAX_MS) - Date.now();
     } catch (_) { return Infinity; }
