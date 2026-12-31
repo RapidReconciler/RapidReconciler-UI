@@ -168,6 +168,18 @@ check('A7  idleRemaining counts from lastActivity, not sessionStart',
       run(session(NOW, 10), NOW, (NOW + 4 * 60 * MIN) / 1000).api.idleRemaining(),
       20 * MIN);
 
+// ---- A9: UI-294. Signing in is activity. lastActivity can be left by the session before, and the page reads it before it
+// writes its own, so a new sign-in was sent straight back with "signed out after 30 minutes without activity".
+function signedIn(startMin, lastMin) {
+  const store = session(NOW, lastMin);
+  store['rrv8.sessionStart'] = String(NOW - startMin * MIN);
+  return run(store, NOW, (NOW + 4 * 60 * MIN) / 1000).api;
+}
+check('A9a a sign-in just now is not idle, however old the last session\'s activity is',
+      signedIn(0, 24 * 60).sessionExpired(), null);
+check('A9b ... and it has the whole 30 minutes', signedIn(0, 31).idleRemaining(), 30 * MIN);
+check('A9c a sign-in 31 minutes ago with nothing since is still idle', signedIn(31, 45).sessionExpired(), 'idle');
+
 // ---- A8: the Stay signed in button depends on force ------------------------
 (function () {
   const r = run(session(NOW, 10), NOW, (NOW + 4 * 60 * MIN) / 1000);
