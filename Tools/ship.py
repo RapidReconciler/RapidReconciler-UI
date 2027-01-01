@@ -824,6 +824,47 @@ def write_row_prs():
                             encoding="utf-8")
 
 
+# HK-68: a check that needs an app bundle QA does not have yet. VALC refuses Pass while any line is unticked, so one such
+# line holds a finished VALC version for a bundle it has nothing to do with (v8.0.47, 2027-01-01).
+QA_WAITS_ON_BUNDLE = re.compile(
+    r"\b(?:next|new|another|draft|untested|undeployed)\s+(?:app\s+)?bundle\b"
+    r"|\bbundle\b[^.:;]{0,30}\b(?:not yet|under test|in test|yet to|to roll out)\b"
+    r"|\bnot (?:yet )?rolled out\b", re.I)
+QA_SETUP_WAITS = re.compile(r"\b(?:wait(?:s|ing)?|once|until|after the next|when the next)\b", re.I)
+QA_FORM = ('--qa "<page>: <what a tester sees> | ready" when QA can run it as soon as the version arrives, or '
+           '"... | first: <what the tester sets up>"')
+
+
+def qa_line_of(raw):
+    """HK-68 -> (the checklist's line, refusal). The line says whether QA can run it on arrival; a setup step stays on it."""
+    text, bar, how = raw.rpartition("|")
+    text, how = text.strip(), how.strip()
+    if not bar:
+        return None, 'this check does not say whether QA can run it: "%s". Write %s.' % (raw, QA_FORM)
+    if not text:
+        return None, "a --qa line is empty."
+    if how.lower() == "ready":
+        line = text
+    elif how.lower().startswith("first:") and how[6:].strip():
+        setup = how[6:].strip()
+        if QA_SETUP_WAITS.search(setup):
+            return None, ('"first:" is something the tester does, not something to wait for: "%s". Leave the check out, and '
+                          "put it on the row's **Verify after:** line." % setup)
+        line = "%s (first: %s)" % (text, setup)
+    else:
+        return None, 'after the | goes "ready" or "first: <what the tester sets up>", not "%s".' % how
+    return line, None
+
+
+def qa_waits_refusal(lines):
+    """A line that waits for an app bundle belongs to that bundle's checks: its row's Verify line names the event."""
+    for line in lines:
+        if QA_WAITS_ON_BUNDLE.search(line):
+            return ('this check needs an app bundle QA does not have yet: "%s". Leave it out, and put it on the row: '
+                    "**Verify after:** release:ui after <QA's version> on QA <check>." % line)
+    return None
+
+
 def qa_checks_of(qa, none, previous=None):
     """VLC-471 -> (the checks, refusal). `qa`: the --qa lines; `none`: --no-qa-check; `previous`: what the branch's queue
     entry said, kept by a re-queue that says nothing new. An empty list means nothing shows on QA."""
@@ -833,11 +874,20 @@ def qa_checks_of(qa, none, previous=None):
     if none:
         return [], None
     if lines:
-        return (lines, None) if all(lines) else (None, "a --qa line is empty.")
+        if not all(lines):
+            return None, "a --qa line is empty."
+        done = []
+        for raw in lines:
+            line, refusal = qa_line_of(raw)
+            if refusal:
+                return None, refusal
+            done.append(line)
+        refusal = qa_waits_refusal(done)
+        return (None, refusal) if refusal else (done, None)
     if previous is not None:
-        return list(previous), None
-    return None, ("say what QA checks (VLC-471): --qa \"<page>: <what a tester sees>\", once per thing, or --no-qa-check "
-                  "when nothing shows on QA.")
+        refusal = qa_waits_refusal(previous)
+        return (None, refusal) if refusal else (list(previous), None)
+    return None, ("say what QA checks (VLC-471): %s, once per thing, or --no-qa-check when nothing shows on QA." % QA_FORM)
 
 
 def qa_block(checks):
@@ -2625,9 +2675,20 @@ def self_test():
           missing_verify_lines(["VLC-2"], wl.replace("**More to ship:** the UI half", "**Verify after:** release:valc x")),
           {})
     check("VLC-471: a Valc change that does not say what QA checks is refused", qa_checks_of(None, False)[0], None)
-    check("VLC-471: its lines, on one line each", qa_checks_of(["Sales:  a\n b", "c -->"], False), (["Sales: a b", "c"], None))
+    check("VLC-471: its lines, on one line each", qa_checks_of(["Sales:  a\n b | ready", "c --> | READY"], False), (["Sales: a b", "c"], None))
     check("VLC-471: nothing to see is an empty list, not a missing one", qa_checks_of(None, True), ([], None))
-    check("VLC-471: both at once is refused", qa_checks_of(["a"], True)[0], None)
+    check("VLC-471: both at once is refused", "contradict" in qa_checks_of(["a | ready"], True)[1], True)
+    check("HK-68: a check that does not say whether QA can run it is refused", "does not say" in qa_checks_of(["Sales: a"], False)[1], True)
+    check("HK-68: a setup step stays on the tester's line", qa_checks_of(["Sales: a | first: email a signed copy in"], False),
+          (["Sales: a (first: email a signed copy in)"], None))
+    check("HK-68: waiting is not a setup step", "not something to wait for" in qa_checks_of(["Sales: a | first: wait for a deal"], False)[1], True)
+    check("HK-68: anything else after the | is refused", 'goes "ready"' in qa_checks_of(["Sales: a | maybe"], False)[1], True)
+    stuck = "App Approval, a bundle not yet rolled out: Deploy on Roll out starts the rollout with no refusal"
+    check("HK-68: v8.0.47's Deploy check is refused, even called ready", "needs an app bundle" in (qa_checks_of([stuck + " | ready"], False)[1] or ""), True)
+    check("HK-68: and as a setup step", "needs an app bundle" in (qa_checks_of(["App Approval: Deploy | first: publish a new bundle"], False)[1] or ""), True)
+    check("HK-68: and when a re-queue keeps it", "needs an app bundle" in (qa_checks_of(None, False, [stuck])[1] or ""), True)
+    fine = ["App Approval: every band stays closed until you open it, also after Next step", "Release history: the newest bundle is first"]
+    check("HK-68: CONTROL, a check on a page that names bundles is fine", qa_checks_of([f + " | ready" for f in fine], False), (fine, None))
     check("VLC-471: a re-queue keeps what it said, none included", (qa_checks_of(None, False, ["a"])[0], qa_checks_of(None, False, [])[0]), (["a"], []))
     check("VLC-471: the block", (qa_block(["a", "b"]), qa_block([])), ("<!-- qa-checks\n- a\n- b\n-->\n", "<!-- qa-checks\n-->\n"))
     global QUEUE_FILE, QUEUE_LOCK
@@ -3321,7 +3382,8 @@ def main(argv):
         p.add_argument("--no-batch-test", action="store_true",
                        help="queue without building and testing the batch it joins (HK-59); says so loudly")
         p.add_argument("--qa", action="append", metavar="CHECK",
-                       help="Valc: one thing a tester opens and sees on QA, a line of QA's checklist; repeat it (VLC-471)")
+                       help="Valc: one thing a tester opens and sees on QA, a line of QA's checklist; repeat it (VLC-471). End it "
+                            "with '| ready' or '| first: <setup>' (HK-68)")
         p.add_argument("--no-qa-check", action="store_true",
                        help="Valc: nothing this changes shows on QA, so its checklist leaves it out")
         p.add_argument("--batch", metavar="NAME",
