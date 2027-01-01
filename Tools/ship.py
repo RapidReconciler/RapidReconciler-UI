@@ -488,18 +488,31 @@ def overage_accepted(now):
     return now.strftime("%Y-%m") in months
 
 
+def tallied(cache):
+    """Whether the cache holds a count. A month with no runs yet is a count of 0 once every repository was read
+    (HK-66: from 00:00 UTC on 1 January 2027 the page said the next sync would write the figures, and none could);
+    with a repository unread, no runs means not known."""
+    return bool(cache) and (bool(cache.get("runs")) or (bool(cache.get("listed_at")) and not cache.get("errors")))
+
+
+def month_runs(cache, now):
+    """The cache's runs of now's UTC month, GitHub's billing month. It may also hold the evening before (HK-66)."""
+    start = month_bounds(now)[0]
+    return [r for r in cache["runs"].values() if parse_iso(r["created"]) >= start]
+
+
 def budget_figures(cache, now, local_midnight=None):
     """The month's Actions figures, whole minutes, or None when there is no tally for now's month.
 
     The one calculation behind budget_summary's lines and VALC's Valc Release page (VLC-477, owner 2026-12-24: "The
     action minute counter should be there"). refresh_minutes writes them into the tally file as `figures`; VALC reads
     that and calculates nothing, so the page and `ship.py minutes` cannot disagree."""
-    if not cache or not cache.get("runs") or cache.get("month") != now.strftime("%Y-%m"):
+    if not tallied(cache) or cache.get("month") != now.strftime("%Y-%m"):
         return None
     midnight = local_midnight or eastern_midnight(now)
     runs = list(cache["runs"].values())
     billed = [r for r in runs if r.get("billed") is not None]
-    used = sum(r["billed"] for r in billed)
+    used = sum(r["billed"] for r in month_runs(cache, now) if r.get("billed") is not None)
     left = INCLUDED_MINUTES - used
     whole = lambda n: int(round(n))
     return {
@@ -520,14 +533,16 @@ def budget_summary(cache, now, local_midnight=None, accepted=None):
     local_midnight (aware) starts "today" for the Valc PR count."""
     if accepted is None:
         accepted = overage_accepted(now)
-    if not cache or not cache.get("runs"):
-        return (["Actions minutes: not tallied yet (a full `ship.py sync` builds it)."], False)
+    if not tallied(cache):
+        unread = "; ".join((cache or {}).get("errors") or [])
+        return (["Actions minutes: not tallied yet (%s)."
+                 % ("could not read " + unread if unread else "a full `ship.py sync` builds it")], False)
     start, end = month_bounds(now)
     if cache.get("month") != now.strftime("%Y-%m"):
         return (["Actions minutes: the tally is for %s; the next full sync starts %s." % (
             cache.get("month"), now.strftime("%Y-%m"))], False)
     runs = list(cache["runs"].values())
-    billed = [r for r in runs if r.get("billed") is not None]
+    billed = [r for r in month_runs(cache, now) if r.get("billed") is not None]
     used = sum(r["billed"] for r in billed)
     untallied = sum(1 for r in runs if r.get("billed") is None)
     left = INCLUDED_MINUTES - used
@@ -2295,9 +2310,9 @@ def gh_lines(path, jq, timeout=120):
         return None, "unparseable JSON from gh: %s" % e
 
 
-def list_month_runs(repo, month_start):
+def list_month_runs(repo, since):
     return gh_lines("repos/%s/%s/actions/runs?created=%%3E%%3D%s&per_page=100"
-                    % (OWNER, repo, month_start.strftime("%Y-%m-%d")),
+                    % (OWNER, repo, since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
                     ".workflow_runs[] | {id, name, event, created_at, run_attempt, status}")
 
 
@@ -2321,7 +2336,8 @@ def refresh_minutes(force=False, time_box=MINUTES_TIME_BOX):
     the completed ones not billed yet (or re-run since), oldest first, until time_box seconds pass. What
     is left is picked up by the next pass and shown as 'not tallied yet' meanwhile."""
     now = now_utc()
-    start, _ = month_bounds(now)
+    # GitHub's month starts at 00:00 UTC, 7 or 8 pm Eastern: until Eastern midnight, "today" began before it.
+    start = min(month_bounds(now)[0], eastern_midnight(now))
     cache = load_minutes()
     if not cache or cache.get("month") != now.strftime("%Y-%m"):
         cache = {"month": now.strftime("%Y-%m"), "runs": {}}
@@ -3129,6 +3145,43 @@ def self_test():
     lines, alarm = budget_summary(cache_of(170, 20), t, mid, accepted=False)         # 3,230 used: past it
     check("past the allowance: alarms and says so", (alarm, "past the allowance" in lines[0]), (True, True))
     check("no tally yet is a line, not an alarm", budget_summary(None, t, accepted=False)[1], False)
+    # HK-66: 00:38 UTC on 1 January is 19:38 EST on 31 December, the last evening of the owner's day.
+    ny = parse_iso("2027-01-01T00:38:43Z")
+    empty = {"month": "2027-01", "runs": {}, "listed_at": "2027-01-01T00:38:43Z", "errors": []}
+    fig = budget_figures(empty, ny)
+    check("new month, every repository read, no runs: 0 used and 3,000 left",
+          fig and (fig["used"], fig["left"], fig["today"]), (0, 3000, 0))
+    lines, alarm = budget_summary(empty, ny, accepted=False)
+    check("new month, no runs: the line says 0 used, no alarm", ("0 of 3,000 used" in lines[0], alarm), (True, False))
+    unread = dict(empty, errors=["RapidReconciler-Valc: HTTP 502"])
+    check("new month, a repository unread: no figures, and the line names it",
+          (budget_figures(unread, ny), "RapidReconciler-Valc: HTTP 502" in budget_summary(unread, ny, accepted=False)[0][0]),
+          (None, True))
+    check("new month, never listed: no figures", budget_figures({"month": "2027-01", "runs": {}}, ny), None)
+    eve = dict(empty, runs={"v": {"repo": VALC_PR[0], "workflow": VALC_PR[1], "event": VALC_PR[2],
+                                  "created": "2026-12-31T18:00:00Z", "billed": 8},
+                            "n": {"repo": "RapidReconciler-Valc", "workflow": "release", "event": "push",
+                                  "created": "2027-01-01T00:20:00Z", "billed": 3}})
+    fig = budget_figures(eve, ny)
+    lines = budget_summary(eve, ny, accepted=False)[0]
+    check("new month, same Eastern day: today counts the afternoon before, the month does not",
+          (fig["used"], fig["today"], "3 of 3,000 used" in lines[0], "11 billed" in lines[-1]), (3, 11, True, True))
+    real = {k: globals()[k] for k in ("MINUTES_FILE", "STATE_DIR", "now_utc", "list_month_runs")}
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            asked_since = []
+            globals().update(STATE_DIR=Path(td), MINUTES_FILE=Path(td) / "m.json", now_utc=lambda: ny,
+                             list_month_runs=lambda repo, since: (asked_since.append(since), ([], None))[1])
+            refresh_minutes()
+            check("new month: the sync lists from Eastern midnight and writes figures of 0",
+                  (asked_since[0].isoformat(), load_minutes()["figures"]["used"]), ("2026-12-31T05:00:00+00:00", 0))
+            noon = parse_iso("2027-01-09T17:00:00Z")
+            del asked_since[:]
+            globals()["now_utc"] = lambda: noon
+            refresh_minutes()
+            check("later in the month: it lists from the 1st", asked_since[0].isoformat(), "2027-01-01T00:00:00+00:00")
+        finally:
+            globals().update(real)
     check("last month's tally is not read as this month's",
           "tally is for 2026-11" in budget_summary(dict(cache_of(1, 1), month="2026-11"), t, accepted=False)[0][0], True)
     # Overage accepted (owner 2026-12-18): 2,380 used + 120/day x 13.5 days = 4,000, 1,000 past = $6.00.
@@ -3233,8 +3286,8 @@ def self_test():
             check("live: and they read as passed", verdict(runs)[0], "pass")
     allowed, err = auto_merge_allowed("RapidReconciler-UI")
     check("live: allow_auto_merge readable", (err, isinstance(allowed, bool)), (None, True))
-    vruns, err = list_month_runs("RapidReconciler-Valc", month_bounds(now)[0])
-    check("live: Valc has Actions runs this month", (err, bool(vruns)), (None, True))
+    vruns, err = list_month_runs("RapidReconciler-Valc", datetime.fromtimestamp(now.timestamp() - 14 * 86400, timezone.utc))
+    check("live: Valc has Actions runs in the last 14 days", (err, bool(vruns)), (None, True))   # not "this month": HK-66
     done = [x for x in (vruns or []) if x.get("status") == "completed"]
     if done:
         billed, err = run_billed("RapidReconciler-Valc", done[0]["id"])
