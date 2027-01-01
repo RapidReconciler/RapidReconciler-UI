@@ -19,7 +19,8 @@
  *                { rr: 'qa-checks', type: 'saved', seq, ok, message }
  *
  * SCREENS. A check is a sentence, so the screen it is about is read from its words (SCREENS below): the names the app
- * and the checklist use. A check that names none gets no button, and "Go to a screen" at the foot lists them all.
+ * and the checklist use. A check that names none opens Home, where every screen is reached from (owner 2027-01-01: "each
+ * item with a link to the page that is supposed to be checked"), and "Go to a screen" at the foot lists them all.
  *
  * Kept in sessionStorage, so it follows this tab from screen to screen and through sign-in, and ends with the tab.
  */
@@ -76,6 +77,7 @@
       // Same length, so the places of the names still to come do not move.
       left = left.slice(0, m.index) + new Array(m[0].length + 1).join('_') + left.slice(m.index + m[0].length);
     });
+    if (!found.length) return [SCREENS[SCREENS.length - 1]];     // Home
     return found.sort(function (a, b) { return a.at - b.at; }).slice(0, MAX_LINKS).map(function (f) { return f.s; });
   }
 

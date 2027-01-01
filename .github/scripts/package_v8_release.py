@@ -32,12 +32,15 @@ Services, so a UI with no Services floor is an omission, not a decision.
 A release carries no dev-box setting (UI-289). Lines between `// RR-DEV-ONLY:BEGIN` and
 `// RR-DEV-ONLY:END` in a script are dropped, and V8 then picks its environment from the host
 name it is served on. The packager REFUSES when a shipped file still names a loopback URL.
-It adds two files of its own: `index.html`, so the bare address opens the sign-in page, and
-`web.config`, so IIS serves .json and fonts and tells browsers to ask before reusing a file.
+It adds three files of its own: `index.html`, so the bare address opens the sign-in page,
+`web.config`, so IIS serves .json and fonts and tells browsers to ask before reusing a file, and
+`fresh.json`, whose answer makes a browser drop the files it saved (VLC-480).
 
 Every file in the zip is dated by the commit it was cut from (UI-292). IIS builds a file's ETag
 from its date alone, so while every release was dated 1980 a browser that asked whether its
-old copy was still good was told yes, and people ran old scripts under new pages.
+old copy was still good was told yes, and people ran old scripts under new pages. Each page asks for
+its scripts and styles as `name.js?v=<version>` (VLC-480), because a copy held in memory by another
+open tab is used without asking at all.
 
 Usage:
   python .github/scripts/package_v8_release.py --version 8.0.0 --out dist [--commit SHA]
@@ -127,9 +130,20 @@ WEB_CONFIG = '''<?xml version="1.0" encoding="UTF-8"?>
       <mimeMap fileExtension=".webp" mimeType="image/webp" />
     </staticContent>
   </system.webServer>
+  <location path="fresh.json">
+    <system.webServer>
+      <httpProtocol>
+        <customHeaders>
+          <add name="Clear-Site-Data" value="&quot;cache&quot;" />
+        </customHeaders>
+      </httpProtocol>
+    </system.webServer>
+  </location>
 </configuration>
 '''
-GENERATED = {'index.html': INDEX_HTML, 'web.config': WEB_CONFIG}
+# VLC-480: login.html?checks= (VALC's App button) reads this before it opens, and the browser drops the site's saved files.
+FRESH_JSON = '{"ok":true}\n'
+GENERATED = {'index.html': INDEX_HTML, 'web.config': WEB_CONFIG, 'fresh.json': FRESH_JSON}
 
 
 class Refusal(Exception):
@@ -508,6 +522,36 @@ def drop_dev_values(root, files, rewritten):
     return out
 
 
+LOAD_TAG_RE = re.compile(r'''(<(?:script|link)\b[^>]*?\s(?:src|href)\s*=\s*)(["'])([^"'?#\s]+\.(?:js|css))\2''', re.IGNORECASE)
+
+
+def version_loads(root, files, rewritten, version):
+    """rewritten, plus every shipped page asking for its own scripts and styles as `name.js?v=<version>` (VLC-480).
+
+    A browser keeps a script in memory while another tab of the app is open, and uses it without asking the site, whatever
+    Cache-Control or Clear-Site-Data say. Measured 2027-01-01 in Chrome against IIS: a new page ran the last release's
+    config.js. Under a name of its own, a release never meets another release's copy.
+    """
+    out, shipped = dict(rewritten), set(files)
+    for path in files:
+        if not _is_page(path):
+            continue
+        text = out.get(path)
+        if text is None:
+            with open(os.path.join(root, path), 'rb') as f:
+                text = f.read().decode('utf-8', errors='surrogateescape')
+
+        def stamp(m):
+            loc = _local(m.group(3))
+            if not loc or _resolve(root, os.path.dirname(path), loc) not in shipped:
+                return m.group(0)
+            return '%s%s%s?v=%s%s' % (m.group(1), m.group(2), m.group(3), version, m.group(2))
+        new = LOAD_TAG_RE.sub(stamp, text)
+        if new != text:
+            out[path] = new
+    return out
+
+
 def loopback_urls(files, shipped):
     found = []
     for path in files:
@@ -539,7 +583,8 @@ def package(root, version, out_dir, commit=None):
     taken = sorted(set(GENERATED) & set(files))
     if taken:
         raise Refusal('the packager writes %s itself, but the V8 surface already has it' % ', '.join(taken))
-    rewritten = drop_dev_values(root, files, rewrite_outside(root, detail, docs_base))
+    repointed = drop_dev_values(root, files, rewrite_outside(root, detail, docs_base))
+    rewritten = version_loads(root, files, repointed, version)
     # The rewrite is checked by measuring what will ship, not by trusting the substitution.
     after = measure_detail(root, texts=rewritten)
     if after['outside']:
@@ -577,7 +622,7 @@ def package(root, version, out_dir, commit=None):
                    'sha256': hashlib.sha256(shipped(p)).hexdigest().upper()} for p in files],
         'docsBaseUrl': docs_base,
         'linksOutside': outside,
-        'filesRewritten': sorted(rewritten),
+        'filesRewritten': sorted(repointed),
     }
     manifest_text = json.dumps(manifest, indent=2) + '\n'
     zip_path = os.path.join(out_dir, name + '.zip')
@@ -601,7 +646,7 @@ def package(root, version, out_dir, commit=None):
     with open(sha_path, 'w', encoding='ascii', newline='\n') as f:
         f.write('%s  %s\n' % (zip_sha, os.path.basename(zip_path)))
     return {'floor': floor, 'docsBase': docs_base, 'files': files, 'outside': outside,
-            'rewritten': sorted(rewritten), 'zip': zip_path,
+            'rewritten': sorted(repointed), 'zip': zip_path,
             'manifest': manifest_path, 'sha256': sha_path, 'zipSha256': zip_sha}
 
 

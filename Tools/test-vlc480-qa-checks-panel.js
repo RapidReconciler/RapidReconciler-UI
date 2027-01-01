@@ -19,7 +19,7 @@
  *   P11 text from VALC is escaped
  *   P12 where the console has its own address, that address is the one spoken to and heard, not the sign-in one
  *   E1  the shipped QA settings name the console App Approval is served on (QA 2026-12-27: they did not)
- *   S1  the screens the checklist's own sentences name, and none for one that names none
+ *   S1  the screens the checklist's own sentences name, and Home for one that names none
  *   S2  every screen's page exists, and each Home tab is one Home knows
  *   L1  every V8 page and the sign-in page load the panel after config.js
  *
@@ -110,7 +110,7 @@ const T = {
     const tx = p.row(2), done = p.row(4);
     return [p.panel && !p.panel.hidden && p.html.classList.contains('qa-open') && /1 of 4 done, 1 failed/.test(p.panel.innerHTML)
       && /data-qa-screen="tx">Open Transactions/.test(tx) && /data-qa-r="PASS"/.test(tx) && /data-qa-r="FAIL"/.test(tx)
-      && /You are on Home/.test(p.row(1)) && !/data-qa-screen/.test(p.row(3)) && /No totals/.test(done) && !/data-qa-r/.test(done), p.panel && p.panel.innerHTML];
+      && /You are on Home/.test(p.row(1)) && /You are on Home/.test(p.row(3)) && /No totals/.test(done) && !/data-qa-r/.test(done), p.panel && p.panel.innerHTML];
   },
   P4() {
     const p = boot(), s = JSON.parse(JSON.stringify(STATE));
@@ -202,12 +202,41 @@ const WANT = [
   ['A cardex drill opens and its grid loads.', 'cardex'],
   ['An Excel export from the Rec page opens in Excel.', 'rec'],
   ['The Transactions page loads its DMAAIs.', 'tx'],
-  ['Note which V8 UI commit the dev box served (VALC does not deploy the UI yet).', ''],
+  ['Note which V8 UI commit the dev box served (VALC does not deploy the UI yet).', 'home'],
   ['Transaction Variance cards open faster.', 'txvar'],
   ['In Transit transactions export again.', 'itx'],
-  ['Maintenance on the accounts we support.', '']];
+  ['Maintenance on the accounts we support.', 'home']];
 const wrong = WANT.filter(([t, k]) => names(t) !== k).map(([t, k]) => t + ' -> ' + names(t) + ', wanted ' + k);
 check('S1  each sentence of QA\'s checklist opens the screen it names', !wrong.length, wrong.join('\n        '));
+
+{
+  const p = boot({ at: '/RRV8/inventory-transactions.html' }); p.state();
+  const bare = CHECKS.filter((c) => !/data-qa-screen=|You are on /.test(p.row(c.id))).map((c) => c.id);
+  check('S3  every check has a link to its screen, the one whose words name none included (Home)',
+    !bare.length && /data-qa-screen="home">Open Home/.test(p.row(3)), 'no link on: ' + bare.join());
+}
+
+// VALC's App button opens login.html?checks=<bundle>: the files saved from an older release go before the app opens.
+const FRESH = (read('login.html').match(/<script>\s*(\/\* VLC-480:[\s\S]*?)<\/script>/) || [])[1] || '';
+function arrive(search, src) {
+  const o = { asked: [], went: [], late: null, answer: null };
+  const w = { stop: () => o.asked.push('stop'), location: { search, replace: (u) => o.went.push(u) } };
+  vm.runInNewContext(src || FRESH, { window: w, Date, setTimeout: (f) => { o.late = f; },
+    fetch: (u, x) => { o.asked.push([u.split('?')[0], x.cache]); return { then: (ok, no) => { o.answer = ok; o.refused = no; } }; } });
+  return o;
+}
+{
+  const a = arrive('?checks=bundle-1'), waited = a.went.length === 0; a.answer(); a.late();
+  const b = arrive('?checks=bundle-1'); b.refused();
+  const c = arrive('?checks=bundle-1'); c.late();
+  const d = arrive(''), e = arrive('?redirect=RRV8/home.html');
+  check('F1  ?checks= stops the page loading, asks for fresh.json past the cache, then opens the sign-in page once, and opens it when that fails or hangs too',
+    a.asked.join() === 'stop,fresh.json,no-store' && waited && a.went.join() === 'login.html' && b.went.join() === 'login.html' && c.went.join() === 'login.html',
+    JSON.stringify([a.asked, a.went, b.went, c.went]));
+  check('F2  any other way in asks nothing and goes nowhere', d.asked.length + d.went.length + e.asked.length + e.went.length === 0, '');
+  const first = read('login.html');
+  check('F3  it runs before the page loads a script or a style', FRESH && first.indexOf('/* VLC-480:') < first.search(/<script[^>]*src=|rel="stylesheet"/), '');
+}
 
 const HOME = read('RRV8/home.html');
 const tabsOf = (role) => { const from = HOME.indexOf('\n    ' + role + ': [', HOME.indexOf('var SUBVIEWS = {')); return HOME.slice(from, HOME.indexOf('\n    ]', from)); };
@@ -239,6 +268,7 @@ const ARMS = [
   ['the tab is not set', ["localStorage.setItem('rrv8.viewRole', s.to.role);", ''], 'P7'],
   ['the note is not kept', ['S.notes[id] = e.target.value; save();', 'S.notes[id] = e.target.value;'], 'P8'],
   ['every answer redraws', ['if (same) return;', ''], 'P10'],
+  ['a check that names no screen has no link', ['if (!found.length) return [SCREENS[SCREENS.length - 1]];', ''], 'P3'],
   ['notes are not escaped', ['esc(S.state.notes)', 'S.state.notes'], 'P11']];
 const realBoot = boot;
 for (const [name, mutate, want] of ARMS) {

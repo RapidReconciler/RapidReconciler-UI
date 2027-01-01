@@ -14,6 +14,7 @@ Run: python .github/scripts/test_package_v8_release.py
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,7 +75,7 @@ EXPECTED_FILES = sorted([
     'RRV8/data/cards.json', 'RRV8/data/extra.json', 'Tools/search.js', 'Data/index.json', 'Images/logo.png',
 ])
 
-SHIPPED_FILES = sorted(EXPECTED_FILES + ['index.html', 'web.config'])    # what the packager adds (UI-289)
+SHIPPED_FILES = sorted(EXPECTED_FILES + ['fresh.json', 'index.html', 'web.config'])    # what the packager adds (UI-289)
 
 
 def write_tree(root, files):
@@ -436,9 +437,36 @@ class DevValuesTest(FixtureCase):
         self.assertIn("location.replace('login.html' + location.search + location.hash)",
                       self.zipped(r, 'index.html'))
         cfg = ElementTree.fromstring(self.zipped(r, 'web.config').encode('utf-8'))
-        self.assertEqual([a.get('value') for a in cfg.iter('add')], ['index.html'])
+        self.assertEqual([a.get('value') for a in cfg.iter('files') for a in a.iter('add')], ['index.html'])
         self.assertIn('.json', [m.get('fileExtension') for m in cfg.iter('mimeMap')])
         self.assertEqual([c.get('cacheControlMode') for c in cfg.iter('clientCache')], ['DisableCache'])
+
+    def test_every_page_asks_for_this_releases_scripts(self):
+        """VLC-480: an open tab keeps the last release's scripts in memory, and a new page used them."""
+        tag = re.compile(r'''<(?:script|link)\b[^>]*?(?:src|href)=["']([^"']+\.(?:js|css)[^"']*)["']''')
+        r = pkg.package(REPO, '8.0.99', self.out)
+        seen, bare = 0, []
+        for page in [f for f in r['files'] if f.endswith('.html')]:
+            for ref in tag.findall(self.zipped(r, page)):
+                if re.match(r'(?:https?:)?//', ref):
+                    continue
+                seen += 1
+                if not ref.endswith('?v=8.0.99'):
+                    bare.append('%s: %s' % (page, ref))
+        self.assertGreater(seen, 200)
+        self.assertEqual(bare, [])
+        with open(os.path.join(REPO, 'RRV8', 'home.html'), encoding='utf-8') as f:
+            self.assertIn('<script src="config.js"></script>', f.read())      # the source is left alone
+
+    def test_only_fresh_json_drops_the_saved_files(self):
+        """VLC-480: VALC's App button opens the app past the files a browser kept from an older release."""
+        r = pkg.package(self.root, '8.0.0', self.out)
+        cfg = ElementTree.fromstring(self.zipped(r, 'web.config').encode('utf-8'))
+        self.assertEqual(json.loads(self.zipped(r, 'fresh.json')), {'ok': True})
+        places = cfg.findall('location')
+        self.assertEqual([p.get('path') for p in places], ['fresh.json'])
+        self.assertEqual([(h.get('name'), h.get('value')) for h in places[0].iter('add')], [('Clear-Site-Data', '"cache"')])
+        self.assertEqual(len(list(cfg.iter('customHeaders'))), 1)
 
 
 class ThisRepositoryTest(unittest.TestCase):
