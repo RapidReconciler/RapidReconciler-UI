@@ -18,6 +18,13 @@
  *   P10 the same answer again does not redraw the panel (the click that came with it would be lost)
  *   P11 text from VALC is escaped
  *   P12 where the console has its own address, that address is the one spoken to and heard, not the sign-in one
+ *   H1  the first check to do shows its steps, the rest are folded, and a press opens or folds one (UI-295)
+ *   H2  a passed check is marked and green, and loses its steps; the next one opens
+ *   H3  each sentence of QA's checklist gets its own steps; any other gets steps for the screen it names
+ *   H4  every button and tab the steps name is on the page they send the tester to
+ *   R1  Record QA's result is at the foot once VALC says what it would record; asked twice, sent once (UI-295)
+ *   R2  it is not there while a check is open, once recorded, or with a VALC that sends no result; a refusal is shown
+ *   V1  config.js reads the version off its own address, shows it on the page, and says dev where there is none (UI-295)
  *   E1  the shipped QA settings name the console App Approval is served on (QA 2026-12-27: they did not)
  *   S1  the screens the checklist's own sentences name, and Home for one that names none
  *   S2  every screen's page exists, and each Home tab is one Home knows
@@ -172,6 +179,47 @@ const T = {
     const deaf = !p.panel;
     p.hear({ type: 'state', state: s }, C);
     return [p.opener.got.length === 1 && p.opener.got[0].o === C && deaf && !!p.panel, JSON.stringify([p.opener.got, deaf, !!p.panel])];
+  },
+  H1() {
+    const p = boot(); p.state();
+    const li = (id) => p.panel.innerHTML.split('<li data-qa-check="').find((x) => x.startsWith(id + '"')) || '';
+    const first = /qa-steps/.test(li(1)) && /Pass if:/.test(li(1)) && !/qa-steps/.test(li(2)) && /aria-expanded="false">How to check/.test(li(2));
+    p.click({ 'data-qa-how': '2' }); const opened = /qa-steps/.test(li(2)) && /andy@rrdemo\.com/.test(li(2));
+    p.click({ 'data-qa-how': '2' }); p.click({ 'data-qa-how': '1' });
+    return [first && opened && !/qa-steps/.test(p.panel.innerHTML) && p.sent('record').length === 0, JSON.stringify([first, opened])];
+  },
+  H2() {
+    const p = boot(), c = JSON.parse(JSON.stringify(CHECKS)); c[0].result = 'PASS'; c[0].checkedBy = 'qa@getgsi.com'; p.state({ checks: c });
+    const li = (id) => p.panel.innerHTML.split('<li data-qa-check="').find((x) => x.startsWith(id + '"')) || '';
+    const css = p.made.filter((e) => e.tag === 'style').map((e) => e.textContent).join('');
+    const bg = (css.match(/li\.is-PASS\{background:#([0-9a-f]{6})/) || [])[1] || 'ffffff', rgb = [0, 2, 4].map((i) => parseInt(bg.slice(i, i + 2), 16));
+    // The first green was rgb(241,250,244): the owner, looking at two passed checks, asked for them to be tinted.
+    const green = rgb[1] - rgb[0] >= 20 && rgb[1] - rgb[2] >= 15;
+    return [/is-PASS/.test(li(1)) && /&#10003; Pass/.test(li(1)) && !/qa-how/.test(li(1)) && /qa-steps/.test(li(2)) && green, JSON.stringify([rgb, li(1)])];
+  },
+  R1() {
+    const p = boot(), all = CHECKS.map((c) => Object.assign({}, c, { result: 'PASS' })); p.state({ checks: all, blocker: null, result: 'PASS', hold: null });
+    const foot = () => p.panel.innerHTML.split('qa-foot')[2] || p.panel.innerHTML.split('class="qa-foot"')[1] || '';
+    const there = /data-qa-result="ask">Record QA’s result \(PASS\)/.test(foot());
+    p.click({ 'data-qa-result': 'yes' }); const early = p.sent('result').length;      // not asked yet
+    p.click({ 'data-qa-result': 'ask' }); const asked = /cannot be changed afterwards/.test(foot()) && p.sent('result').length === 0;
+    p.click({ 'data-qa-result': 'no' }); const back = /data-qa-result="ask"/.test(foot());
+    p.click({ 'data-qa-result': 'ask' }); p.click({ 'data-qa-result': 'yes' }); p.click({ 'data-qa-result': 'yes' });
+    const s = p.sent('result');
+    return [there && early === 0 && asked && back && s.length === 1 && s[0].o === VALC && s[0].m.bundle === 13 && s[0].m.result === 'PASS' && s[0].m.seq > 0 && /Recording QA’s result/.test(foot()),
+      JSON.stringify([there, early, asked, back, s])];
+  },
+  R2() {
+    const all = CHECKS.map((c) => Object.assign({}, c, { result: 'PASS' })), has = (p) => /data-qa-result/.test(p.panel.innerHTML);
+    const a = boot(); a.state({ result: null });
+    const b = boot(); b.state({ checks: all, blocker: null, recorded: 'PASS', result: null });
+    const c = boot(); c.state({ checks: all, blocker: null });
+    const d = boot(); d.state({ checks: all, blocker: null, result: 'PASS', hold: 'Reading GitHub' });
+    const e = boot(); e.state({ checks: all, blocker: null, result: 'PASS' }); e.click({ 'data-qa-result': 'ask' }); e.click({ 'data-qa-result': 'yes' });
+    e.hear({ type: 'saved', seq: e.sent('result')[0].m.seq, ok: false, message: 'GitHub refused it.' });
+    return [!has(a) && !has(b) && !has(c) && /on VALC’s App Approval page/.test(c.panel.innerHTML) && /data-qa-result="ask" disabled/.test(d.panel.innerHTML)
+      && /Reading GitHub/.test(d.panel.innerHTML) && /GitHub refused it/.test(e.panel.innerHTML) && /data-qa-result="ask"/.test(e.panel.innerHTML),
+      JSON.stringify([has(a), has(b), has(c)])];
   }
 };
 const SAY = {
@@ -186,7 +234,11 @@ const SAY = {
   P9: 'the VALC tab closed: said, and Pass and Fail are off',
   P10: 'the same answer again redraws nothing; a new one does',
   P11: 'text from VALC is escaped',
-  P12: 'a console with its own address is the one spoken to and heard'
+  P12: 'a console with its own address is the one spoken to and heard',
+  R1: 'Record QA\'s result is at the foot, asks once more, and is sent once',
+  R2: 'no Record while one is open, once recorded, or with an older VALC; off while VALC reads GitHub; a refusal shows',
+  H1: 'the first check to do shows its steps; the others open and fold with a press, and nothing is recorded',
+  H2: 'a passed check is marked and plainly green, and the next one shows its steps'
 };
 
 console.log('RRV8/qa-checks.js: QA\'s manual checks in the app');
@@ -214,6 +266,40 @@ check('S1  each sentence of QA\'s checklist opens the screen it names', !wrong.l
   const bare = CHECKS.filter((c) => !/data-qa-screen=|You are on /.test(p.row(c.id))).map((c) => c.id);
   check('S3  every check has a link to its screen, the one whose words name none included (Home)',
     !bare.length && /data-qa-screen="home">Open Home/.test(p.row(3)), 'no link on: ' + bare.join());
+}
+
+{
+  // V112's starter list as the bundle carries it, and the release note this rule came from.
+  const LIST = ['Confirm in the RR app: After an update, the app loads the new version by itself. You no longer need to clear your browser\'s saved files.',
+    'Sign in to V8 as a standard user on each tested database. Home loads with figures.', 'The Rec page shows totals for the latest period on each tested database.',
+    'A cardex drill opens and its grid loads.', 'An Excel export from the Rec page opens in Excel.', 'The Transactions page loads its DMAAIs.',
+    'Note which V8 UI commit the dev box served (VALC does not deploy the UI yet).'];
+  const got = LIST.map((x) => Q.HOW.indexOf(Q.howTo({ text: x })));
+  const other = Q.howTo({ text: 'Confirm in the RR app: Complex passwords can be turned on for one company.' });
+  check('H3  each sentence of the checklist has its own steps, and any other gets steps for its screen',
+    got.every((i) => i >= 0) && new Set(got).size === LIST.length && /arthur@rrdemo\.com/.test(other.steps[0]) && /Open Complex Passwords/.test(other.steps[1]) && !!other.pass,
+    JSON.stringify([got, other]));
+  const ON = { 'RRV8/home.html': ['Accounts', 'Overview', 'Cardex Variance', 'Transaction Variance', 'Variance Items', 'Export to Excel', 'GL Balance', 'Transactions'],
+    'RRV8/inventory-cardex-variance.html': ['Item position', 'Cardex detail'], 'RRV8/inventory-transactions.html': ['Variance Analyzer', 'Analyzing', 'DMAAI setup could not be read'],
+    'RRV8/config.js': ['Manual JEs', 'UI version'] };
+  const said = Q.HOW.map((h) => h.steps.concat(h.pass).join(' ')).join(' ');
+  const gone = []; for (const f of Object.keys(ON)) { const s = read(f); for (const w of ON[f]) if (!s.includes(w) || !said.includes(w)) gone.push(f + ': ' + w); }
+  check('H4  the buttons and tabs the steps name are on those pages', !gone.length, gone.join('; '));
+}
+{
+  const whole = read('RRV8/config.js'), a = whole.indexOf('window.RRVERSION = (function'), SRCV = whole.slice(a, whole.indexOf('})();', a) + 5);
+  const open = (src, code) => {
+    const put = [], d = { currentScript: { src }, readyState: 'complete', getElementById: (id) => put.find((e) => e.id === id) || null,
+      createElement: (tag) => ({ tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }), head: { appendChild() {} }, body: { appendChild: (e) => put.push(e) } };
+    const w = { document: d }; w.window = w; vm.runInNewContext(code || SRCV, w); w.RRVERSION.render();
+    return put.map((e) => e.textContent).join('|');
+  };
+  check('V1  the page shows the version its own scripts are stamped with, once; dev where there is no stamp',
+    open('https://app.test/RRV8/config.js?v=8.0.21') === 'UI version 8.0.21' && open('https://app.test/RRV8/config.js') === 'UI version dev'
+      && open('https://app.test/RRV8/config.js?v=x"><b>') === 'UI version dev', open('https://app.test/RRV8/config.js?v=8.0.21'));
+  check('MUTATION: a label that ignores the stamp turns V1 red', open('https://app.test/RRV8/config.js?v=8.0.21', SRCV.replace('read(src)', "''")) !== 'UI version 8.0.21', '');
+  const p = boot(); p.win.RRVERSION = { label: () => 'UI version 8.0.21' }; p.state();
+  check('V2  the panel\'s head names it too', /UI version 8\.0\.21/.test(p.panel.innerHTML.split('qa-sum')[0]), '');
 }
 
 // VALC's App button opens login.html?checks=<bundle>: the files saved from an older release go before the app opens.
@@ -269,6 +355,9 @@ const ARMS = [
   ['the note is not kept', ['S.notes[id] = e.target.value; save();', 'S.notes[id] = e.target.value;'], 'P8'],
   ['every answer redraws', ['if (same) return;', ''], 'P10'],
   ['a check that names no screen has no link', ['if (!found.length) return [SCREENS[SCREENS.length - 1]];', ''], 'P3'],
+  ['the result is sent on the first press', ["if (!S.ask || S.ask !== S.state.result) return;", ''], 'R1'],
+  ['every check shows its steps', ['return !!first && first.id === c.id;', 'return true;'], 'H1'],
+  ['the faint green comes back', ['background:#d3f0dc', 'background:#f1faf4'], 'H2'],
   ['notes are not escaped', ['esc(S.state.notes)', 'S.state.notes'], 'P11']];
 const realBoot = boot;
 for (const [name, mutate, want] of ARMS) {
