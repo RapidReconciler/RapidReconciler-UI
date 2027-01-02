@@ -999,6 +999,60 @@ window.RRTESTDATA = (function () {
 })();
 
 /*
+ * RRVERSION — which release this page is, always on screen (UI-295).
+ *
+ * Owner 2027-01-02, asked by QA's checklist to confirm the new version: "how do i check it's on the new version?", then
+ * "The UI version should always be visible." No screen said it.
+ *
+ * ⚠ READ FROM THIS PAGE, NEVER FROM THE SITE. A release stamps its version on every script its pages ask for
+ * (package_v8_release.py version_loads, `config.js?v=8.0.21`), so the stamp on this very script says which release the
+ * OPEN PAGE came from. A page a browser saved from an older release therefore names the older one. Asking the site would
+ * print the newest number over an old page, which is the case the number is there to show.
+ *
+ * In the bottom-left corner, under Home's row of buttons (they sit 18px up), and it takes no clicks. Not printed.
+ */
+window.RRVERSION = (function () {
+  var ID = 'rr-ui-version';
+  // Only while this script is being read: document.currentScript is null afterwards.
+  var src = (typeof document !== 'undefined' && document && document.currentScript && document.currentScript.src) || '';
+
+  /** "8.0.21", or '' where the page's scripts carry no stamp: the dev box, or a page from before 8.0.21. */
+  function read(url) {
+    var m = /[?&]v=(\d+(?:\.\d+)+)(?:&|#|$)/.exec(String(url || ''));
+    return m ? m[1] : '';
+  }
+  var version = read(src);
+  function label() { return 'UI version ' + (version || 'dev'); }
+
+  function render() {
+    try {
+      if (document.getElementById(ID)) return true;
+      var st = document.createElement('style');
+      st.textContent = '#' + ID + '{position:fixed;left:8px;bottom:1px;z-index:59;padding:0 5px;border-radius:4px;'
+        + 'background:rgba(255,255,255,.88);color:#4a5568;font:600 11px/15px "Open Sans",system-ui,sans-serif;pointer-events:none}'
+        + '@media print{#' + ID + '{display:none}}';
+      document.head.appendChild(st);
+      var el = document.createElement('div');
+      el.id = ID;
+      el.setAttribute('role', 'note');
+      el.textContent = label();
+      document.body.appendChild(el);
+      return true;
+    } catch (_) {
+      // A label must never take a page down with it.
+      return false;
+    }
+  }
+
+  // Guarded for "no DOM at all": three behaviour tests run slices of this file in a Node vm (see RRNOTICE).
+  if (typeof document !== 'undefined' && document) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);
+    else render();
+  }
+  return { version: version, label: label, read: read, render: render };
+})();
+
+/*
  * RRAI — the ONE AI level for every page that loads config.js: the purchased
  * plan of the active database, capped by each feature's level. Four tiers,
  * escalating by how much / how identifiable the data sent to the model is:
